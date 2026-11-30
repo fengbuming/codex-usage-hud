@@ -86,6 +86,44 @@ def test_search_repairs_index_with_inherited_rollout_segments(pair, tmp_path):
         assert index.search("excludedsecond")["matches"] == []
 
 
+def test_search_follows_paginated_history_across_archived_months(pair, tmp_path):
+    thread_id = "01a1f1fb-c1e1-7000-8000-000000000001"
+    recorder_id = "01a1f253-7d6a-7000-8000-000000000002"
+    latest_id = "01a1f781-d800-7000-8000-000000000003"
+    old_month = tmp_path / "archived_sessions/2026/11"
+    current_month = tmp_path / "archived_sessions/2026/12"
+    old_month.mkdir(parents=True)
+    current_month.mkdir(parents=True)
+    initial = old_month / f"rollout-2026-11-19T12-06-10-{thread_id}.jsonl"
+    middle = old_month / f"rollout-2026-11-19T13-42-00-{thread_id}_{recorder_id}.jsonl"
+    latest = current_month / f"rollout-2026-12-20T13-42-56-{thread_id}_{latest_id}.jsonl"
+
+    def record(kind, payload):
+        return (json.dumps({"type": kind, "payload": payload}, ensure_ascii=False) + "\n").encode()
+
+    def metadata(base_id=None, end=None):
+        return record("session_meta", {
+            "id": thread_id,
+            "history_mode": "paginated",
+            "history_base": {"thread_id": base_id, "end_byte_offset": end} if base_id else None,
+        })
+
+    def message(text):
+        return record("response_item", {"type": "message", "role": "assistant", "content": text})
+
+    first_page = metadata() + message("archived original marker")
+    second_page = metadata(thread_id, len(first_page)) + message("archived middle marker")
+    initial.write_bytes(first_page)
+    middle.write_bytes(second_page)
+    latest.write_bytes(metadata(recorder_id, len(second_page)) + message("archived latest marker"))
+
+    for index in pair:
+        index.upsert(thread_id, [latest])
+        assert index.search("archived original marker")["matches"]
+        assert index.search("archived middle marker")["matches"]
+        assert index.search("archived latest marker")["matches"]
+
+
 def test_same_results_ranking_tokens_and_find_query(pair, tmp_path):
     old, disk = pair
     texts = [

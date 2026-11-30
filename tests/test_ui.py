@@ -15757,12 +15757,16 @@ class DaemonLifecycleTests(unittest.TestCase):
             restart_requested = MagicMock()
             exit_requested = MagicMock()
 
-            status = _handle_renderer_settings_command(
-                {"action": "exit"},
-                context,
-                restart_requested,
-                exit_requested,
-            )
+            with patch(
+                "codex_usage_hud.codex_provider_config.default_codex_config_path",
+                return_value=Path(temp_dir) / "codex_config.toml",
+            ):
+                status = _handle_renderer_settings_command(
+                    {"action": "exit"},
+                    context,
+                    restart_requested,
+                    exit_requested,
+                )
 
         self.assertEqual(status["kind"], "")
         self.assertIn("后台守护进程", status["message"])
@@ -18689,6 +18693,10 @@ class DaemonLifecycleTests(unittest.TestCase):
                     return_value=(True, "visible", "", 123),
                 ),
                 patch("codex_usage_hud.renderer_runtime.wait_for_renderer", return_value=True),
+                patch(
+                    "codex_usage_hud.codex_provider_config.default_codex_config_path",
+                    return_value=temp_root / "codex_config.toml",
+                ),
             ):
                 exit_code = run_renderer_hud_session(
                     SimpleNamespace(),

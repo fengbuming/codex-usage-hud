@@ -7,6 +7,13 @@ and this repository follows Semantic Versioning for release tags.
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-11-30
+
+### Fixed
+
+- Follow paginated rollout history across date-partitioned archived session
+  directories so older messages remain searchable after month boundaries.
+
 ## [1.7.0] - 2026-11-19
 
 ### Added

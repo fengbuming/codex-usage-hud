@@ -46,23 +46,37 @@ def _history_base(path: Path, end: int | None) -> tuple[str, int] | None:
 
 def _base_directories(path: Path, base_id: str) -> tuple[Path, ...]:
     parent = path.parent
-    roots = (parent,)
-    if parent.name == "archived_sessions":
-        codex_home = parent.parent
-    elif len(path.parents) >= 4 and path.parents[3].name == "sessions":
-        codex_home = path.parents[3].parent
-    else:
-        return roots
-    roots += (codex_home / "archived_sessions",)
+    roots = [parent]
+    codex_home = next(
+        (
+            ancestor.parent
+            for ancestor in (parent, *parent.parents)
+            if ancestor.name.casefold() in {"sessions", "archived_sessions"}
+        ),
+        None,
+    )
+    if codex_home is None:
+        return tuple(roots)
+
+    sessions_root = codex_home / "sessions"
+    archived_root = codex_home / "archived_sessions"
+    roots.append(archived_root)
     identity = UUID(base_id)
     # UUIDv7 creation time narrows the dated sessions tree to the possible
     # local calendar dates, even if Codex switched time zones between recordings.
+    # Archived rollouts retain the same date-based directory layout.
     if identity.version == 7:
         date = datetime.fromtimestamp((identity.int >> 80) / 1000, timezone.utc)
-        roots += tuple(
-            codex_home / "sessions" / (date + timedelta(days=delta)).strftime("%Y/%m/%d")
-            for delta in (0, -1, 1)
-        )
+        for delta in (0, -1, 1):
+            dated_path = (date + timedelta(days=delta)).strftime("%Y/%m/%d")
+            year_month = "/".join(dated_path.split("/")[:2])
+            roots.extend(
+                (
+                    sessions_root / dated_path,
+                    archived_root / year_month,
+                    archived_root / dated_path,
+                )
+            )
     return tuple(dict.fromkeys(roots))
 
 
