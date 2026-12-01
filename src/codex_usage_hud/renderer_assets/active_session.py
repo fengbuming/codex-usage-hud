@@ -33,6 +33,8 @@ TEXT = r"""
         "[role='link']",
         "[role='button']",
       ].join(",");
+      const activeSessionComposerIdAttribute = "data-above-composer-conversation-id";
+      const activeSessionConversationUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
       function activeSessionNodeOwnedByHud(node) {
         return !!node?.closest?.(`#${rootId}`);
@@ -49,6 +51,27 @@ TEXT = r"""
           || source.match(/\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:[/?#]|$)/)
           || source.match(/\/([A-Za-z0-9_-]{24,})(?:[/?#]|$)/);
         return match ? normalizeThreadId(decodeURIComponent(match[1])) : "";
+      }
+
+      function activeSessionRouteId() {
+        const path = location.hash.startsWith("#/") ? location.hash.slice(1) : location.pathname;
+        const match = path.match(/^\/(?:local|thread|session|conversation)\/([^/?#]+)\/?(?:[?#]|$)/i);
+        const id = match?.[1] || "";
+        return activeSessionConversationUuid.test(id) ? id.toLowerCase() : "";
+      }
+
+      function activeSessionComposerIds() {
+        const ids = new Set();
+        for (const node of document.querySelectorAll(`[${activeSessionComposerIdAttribute}]`)) {
+          if (activeSessionNodeOwnedByHud(node) || node.closest("[hidden], [inert], [aria-hidden='true']")) continue;
+          // Desktop hides the empty portal even in the active composer.
+          let box = node.closest("[data-codex-composer-root]") || node;
+          while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+          if (!(box?.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? visible(box))) continue;
+          const id = normalize(node.getAttribute(activeSessionComposerIdAttribute));
+          if (activeSessionConversationUuid.test(id)) ids.add(id.toLowerCase());
+        }
+        return ids;
       }
 
       function activeSessionRowHref(row) {
@@ -499,8 +522,26 @@ TEXT = r"""
             draftText: activeSessionComposerDraftText(),
           };
         }
-        const rows = activeSessionRows();
         const headerTitle = activeSessionHeaderTitleText();
+        const routeId = activeSessionRouteId();
+        const composerIds = activeSessionComposerIds();
+        const composerId = composerIds.values().next().value || "";
+        if (composerId || routeId) {
+          // During navigation the URL and the mounted composer can briefly
+          // refer to different chats. Wait for the DOM to settle.
+          const pendingSession = composerIds.size > 1 || !!(composerId && routeId && composerId !== routeId);
+          return {
+            sessionId: pendingSession ? "" : (composerId || routeId),
+            title: activeSessionTitleIsNewSession(headerTitle) ? "" : headerTitle,
+            url: location.href,
+            newSession: false,
+            pendingSession,
+            matchedBy: pendingSession ? "conversation-transition" : (composerId ? "composer" : "route"),
+            draftText: activeSessionComposerDraftText(),
+          };
+        }
+
+        const rows = activeSessionRows();
         if (activeSessionHeaderLooksNewSession(rows)) {
           return {
             sessionId: "",
@@ -913,8 +954,9 @@ TEXT = r"""
         const container = activeSessionContainer();
         const header = activeSessionHeaderElement();
         const conversation = activeSessionConversationScope();
+        const composerScope = composerElement()?.parentElement;
         ctx.observers.clear("active_session");
-        if (!container && !header && !conversation) return false;
+        if (!container && !header && !conversation && !composerScope) return false;
         window[activeSessionObserverName] = ctx.observers.set("active_session", new MutationObserver(() => {
           if (document.hidden) return;
           scheduleActiveSessionReport("active-session-dom");
@@ -959,7 +1001,19 @@ TEXT = r"""
             childList: true,
             characterData: true,
             attributes: true,
-            attributeFilter: ["aria-expanded", "aria-label", "title", "data-state"],
+            attributeFilter: [
+              "aria-expanded", "aria-label", "title", "data-state",
+              activeSessionComposerIdAttribute, "hidden", "aria-hidden", "inert",
+            ],
+          });
+        }
+        if (composerScope && composerScope !== container && composerScope !== header
+          && !conversation?.contains(composerScope)) {
+          window[activeSessionObserverName].observe(composerScope, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: [activeSessionComposerIdAttribute, "hidden", "aria-hidden", "inert"],
           });
         }
         return true;
@@ -1010,6 +1064,7 @@ TEXT = r"""
           history.pushState = patch.pushState;
           history.replaceState = patch.replaceState;
           ctx.lifecycle.listen("active_session", window, "popstate", patch.popstate);
+          ctx.lifecycle.listen("active_session", window, "hashchange", patch.popstate);
           window[activeSessionHistoryPatchName] = patch;
         } catch (_) {
           try {

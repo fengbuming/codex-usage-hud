@@ -28,6 +28,8 @@ const document={querySelectorAll(selector){
 const visible=node=>!!node&&!node.hidden;
 const activeSessionNodeOwnedByHud=node=>node.hud;
 const activeSessionLocationId=()=>locationId;
+const activeSessionRouteId=()=>'';
+const activeSessionComposerIds=()=>new Set();
 const activeSessionComposerVisible=()=>composer;
 const activeSessionComposerDraftText=()=>'unsent draft';
 const row={};

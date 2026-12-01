@@ -1,9 +1,10 @@
-"""Retained hidden sidebars must not supply the current conversation/provider."""
+"""Exercise provider identity from the conversation, route, and visible sidebar."""
 
 import subprocess
 
 from codex_usage_hud.renderer_assets.active_session import TEXT as ACTIVE
 from codex_usage_hud.renderer_assets.fragment_01 import SHARED_HEAD
+from codex_usage_hud.renderer_assets.settings_shell import TEXT as SETTINGS
 
 
 def test_hidden_selected_sidebar_cannot_override_current_session_provider():
@@ -46,6 +47,8 @@ const activeSessionHeaderTitleText = ()=>'image';
 const activeSessionHeaderLooksNewSession = ()=>false;
 const activeSessionTitleIsNewSession = ()=>false;
 const activeSessionLocationId = ()=>'';
+const activeSessionRouteId = ()=>'';
+const activeSessionComposerIds = ()=>new Set();
 const activeSessionComposerDraftText = ()=>'';
 const cleanActiveSessionTitle = value=>value;
 const location = {href:'app://-/index.html'};
@@ -80,6 +83,117 @@ const ref = readActiveSessionRef();
 assert.equal(ref.sessionId, '');
 assert.equal(ref.title, 'image');
 assert.equal(ref.matchedBy, 'header-title');
+'''
+    result = subprocess.run(
+        ["node", "-"], input=program, text=True, encoding="utf-8",
+        capture_output=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_current_provider_uses_native_conversation_without_sidebar_click():
+    factory = ACTIVE.split("  const activeSessionDomain = ctx.domains.register(", 1)[0]
+    context = SETTINGS[SETTINGS.index("      function codexProviderSwitchSessionContext()"):
+                       SETTINGS.index("      function handleCodexCliQuickLaunchMenuClick(")]
+    label = SETTINGS[SETTINGS.index("      function codexCliQuickLaunchProviderLabelState()"):
+                     SETTINGS.index("      function syncCodexCliQuickLaunchProviderLabel(")]
+    program = r'''
+const assert = require('node:assert/strict');
+const id = '01a13d77-c017-70d0-be2f-3eb52994aef6';
+const other = '01a13e15-8efa-7940-9e44-6f76144de771';
+const window = {};
+const location = {href:'app://-/index.html', pathname:'/index.html', search:'', hash:''};
+const rootId = 'hud';
+const normalize = value => String(value || '').trim();
+const visible = node => !!node?.rendered;
+const getComputedStyle = node => ({display:node.display || 'block'});
+const composerScope = {};
+const composerElement = () => ({parentElement:composerScope});
+let markers = [], hero = null, payload = {sessionId:id, activeSessionProvider:'alpha'};
+const headTitle = {rendered:true, textContent:'Existing conversation'};
+const header = {rendered:true, querySelectorAll:()=>[headTitle]};
+const conversationHeaderElement = () => header;
+const document = {
+  getElementById() {return null;},
+  querySelector() {return null;},
+  querySelectorAll(selector) {
+    if (selector === '[data-above-composer-conversation-id]') return markers;
+    if (selector === 'div.heading-xl[data-feature="game-source"]') return hero ? [hero] : [];
+    if (selector.startsWith('textarea,')) return hero ? [hero] : [];
+    return [];
+  },
+};
+const activeSessionObserverName = 'observer';
+const observed = new Map();
+class MutationObserver {
+  constructor(callback) {this.callback = callback;}
+  observe(node, options) {observed.set(node, options);}
+}
+const currentPayload = () => payload;
+const hudSettingsFromPayload = () => ({default_provider:'default'});
+const providerDisplayName = (_, provider) => provider;
+const codexProviderSwitchMenuState = {};
+function marker(value, {hidden=false, rendered=true, hud=false, contents=false, emptyPortal=false} = {}) {
+  const composerRoot = {checkVisibility:()=>rendered};
+  return {
+    display:emptyPortal ? 'none' : contents ? 'contents' : 'block',
+    parentElement:{checkVisibility:()=>rendered},
+    closest(selector) {
+      if (selector === '[data-codex-composer-root]') return emptyPortal ? composerRoot : null;
+      return (selector === '#hud' ? hud : hidden) ? this : null;
+    },
+    checkVisibility:()=>rendered && !emptyPortal, getAttribute:()=>value,
+  };
+}
+''' + factory + context + label + r'''
+const {readActiveSessionRef, refreshActiveSessionObserver} = createActiveSessionDomain({
+  observers:{clear(){}, set:(_, observer)=>observer},
+}, {});
+
+// Desktop can keep the URL at index.html and omit the conversation sidebar.
+markers = [marker(other, {hidden:true}), marker(other, {rendered:false}),
+  marker(other, {hud:true}), marker('client-new-thread:temporary'),
+  marker(id.toUpperCase(), {contents:true}), marker(id)];
+assert.equal(readActiveSessionRef().matchedBy, 'composer');
+assert.equal(readActiveSessionRef().sessionId, id);
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, 'alpha');
+assert.equal(refreshActiveSessionObserver(), true);
+assert.equal(observed.get(composerScope).childList, true);
+assert(observed.get(composerScope).attributeFilter.includes('data-above-composer-conversation-id'));
+
+markers = [marker(other, {emptyPortal:true, rendered:false}), marker(id, {emptyPortal:true})];
+assert.equal(readActiveSessionRef().matchedBy, 'composer');
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, 'alpha');
+
+// A route change can precede the composer commit. Keep the old provider out
+// of the menu until both agree and the snapshot has caught up.
+location.hash = `#/local/${other}?hostId=local`;
+assert.equal(readActiveSessionRef().pendingSession, true);
+assert.equal(readActiveSessionRef().sessionId, '');
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, '');
+markers = [marker(other)];
+assert.equal(readActiveSessionRef().sessionId, other);
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, '');
+payload = {sessionId:other, activeSessionProvider:'beta'};
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, 'beta');
+
+// Route-only views still have a precise identity without a composer.
+markers = [];
+assert.equal(readActiveSessionRef().matchedBy, 'route');
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, 'beta');
+location.hash = '';
+location.pathname = `/local/${other}`;
+assert.equal(readActiveSessionRef().sessionId, other);
+
+location.pathname = '/index.html';
+markers = [marker(id), marker(other)];
+assert.equal(readActiveSessionRef().pendingSession, true);
+assert.equal(codexCliQuickLaunchProviderLabelState().provider, '');
+hero = {rendered:true, closest:()=>null,
+  getBoundingClientRect:()=>({width:200,height:28,left:260,top:180,bottom:208})};
+globalThis.innerHeight = 600;
+assert.equal(readActiveSessionRef().newSession, true);
+assert.equal(codexCliQuickLaunchProviderLabelState().suffix, '默认');
 '''
     result = subprocess.run(
         ["node", "-"], input=program, text=True, encoding="utf-8",
