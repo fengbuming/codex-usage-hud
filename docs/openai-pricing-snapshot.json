@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-11-19T12:07:36.745459Z",
+  "checked_at": "2026-12-05T17:13:34.072485Z",
   "currency": "USD",
   "prices": [
     {
@@ -8,7 +8,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 8.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-05T17:13:34.072485Z",
       "model": "gpt-6.2-astra",
       "output": 40.0,
       "reasoning": 40.0,
@@ -20,7 +20,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 2.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-05T17:13:34.072485Z",
       "model": "gpt-6.2-sol",
       "output": 10.0,
       "reasoning": 10.0,
@@ -32,7 +32,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 1.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-05T17:13:34.072485Z",
       "model": "gpt-6.1-terra",
       "output": 5.0,
       "reasoning": 5.0,
@@ -44,7 +44,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 0.1,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-05T17:13:34.072485Z",
       "model": "gpt-6-luna",
       "output": 0.5,
       "reasoning": 0.5,
@@ -151,11 +151,11 @@
   "schema_version": 2,
   "sources": [
     {
-      "sha256": "e246b27bf3e11101bf6ff6cb6f8a905f00418f7793ffadd09149b44750c9ff15",
+      "sha256": "e7909cd0d82709a42287ecf5cf5e55f4d01fb4fc70dcd6a12a2accb6bdd71ddf",
       "url": "https://developers.openai.com/api/docs/models"
     },
     {
-      "sha256": "16216d4af21e18323228e826b58c8f03a2c9fe1254c08c263c873412828d41bf",
+      "sha256": "a101e637117f56c7c3ef2499b0c140d14d9c7e5af7941f82b85b11214933ff54",
       "url": "https://platform.openai.com/docs/pricing"
     }
   ],
