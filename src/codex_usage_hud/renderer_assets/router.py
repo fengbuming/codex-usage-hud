@@ -107,7 +107,7 @@ TEXT = r"""
         </div>
         <div class="codex-usage-hud-startup-progress-label" data-field="startupProgressLabel"></div>
       </div>
-    ` + panelMarkup("top", "", "展开顶部 HUD") + panelMarkup("request", "", "展开请求 HUD") + settingsChromeMarkup();
+    ` + panelMarkup("top", "", "展开顶部 HUD") + panelMarkup("request", "", "展开请求 HUD") + sessionBackgroundMarkup() + settingsChromeMarkup();
     document.body.appendChild(root);
     applyPanelStates(root);
     bindRoot(root);
@@ -249,7 +249,18 @@ TEXT = r"""
     }, { capture: true, passive: true });
     rootScope.listen(window, "resize", () => {
       syncSettingsProviderTabNavigation();
+      backgroundUsageDomain.positionSessionBackground(root);
     }, { passive: true });
+    rootScope.listen(document, "pointerdown", (event) => {
+      if (!event.target?.closest?.('[data-session-background], [data-action="background-usage-open-notification"]')) {
+        backgroundUsageDomain.closeSessionBackground(root);
+      }
+    }, true);
+    rootScope.listen(document, "keydown", (event) => {
+      if (event.key !== "Escape" || !backgroundUsageDomain.closeSessionBackground(root, true)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
     rootScope.listen(root, "pointerdown", (event) => {
       const modelSelect = event.target?.closest?.('[data-codex-cli-field="model"]');
       if (!modelSelect || !root.contains(modelSelect)) return;
@@ -799,27 +810,19 @@ TEXT = r"""
       if (action.dataset.action === "background-usage-open-notification") {
         event.preventDefault();
         event.stopPropagation();
-        const eventId = String(action.dataset.eventId || "").trim();
-        if (!eventId) return;
-        const requestId = submitBackgroundUsageCommand(
-          "openBackgroundUsage",
-          { eventId },
-        );
-        if (!requestId) {
-          backgroundUsageState.range = normalizeBackgroundUsageRange(
-            action.dataset.backgroundRange,
-          );
-          backgroundUsageState.feature = "";
-          backgroundUsageState.model = "";
-          backgroundUsageState.selectedSessionId = "";
-          backgroundUsageState.selectedEventId = eventId;
-          backgroundUsageState.data = null;
-          backgroundUsageState.detail = null;
-          backgroundUsageState.loadedRevision = -1;
-          renderSettingsModal("backgroundUsage");
-          // No binding path: open + auto-locate still counts as viewing.
-          void loadBackgroundUsageDetail(eventId, { markViewed: true });
-        }
+        backgroundUsageDomain.toggleSessionBackground(root, action);
+        return;
+      }
+      if (action.dataset.action === "session-background-close") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.closeSessionBackground(root, true);
+        return;
+      }
+      if (action.dataset.action === "session-background-detail") {
+        event.preventDefault();
+        event.stopPropagation();
+        void backgroundUsageDomain.selectSessionBackground(root, action.dataset.eventId);
         return;
       }
       if (action.dataset.action === "background-usage-policy") {
@@ -2034,6 +2037,7 @@ TEXT = r"""
   window.__codexUsageHudRemove = ({ preserveState = false } = {}) => {
     const root = document.getElementById(rootId);
     root?.querySelectorAll(".codex-usage-hud-line").forEach(cancelNumericAnimation);
+    if (root) backgroundUsageDomain.closeSessionBackground(root);
     ctx.teardown.run();
     if (preserveState) {
       // Reinstallation must not make an open settings child dialog vanish.

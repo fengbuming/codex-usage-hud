@@ -68,6 +68,7 @@ TEXT = r"""
           }
         }
         refreshAllMarquees(root);
+        backgroundUsageDomain.positionSessionBackground(root);
         if (panelNames.includes("top")) refreshTopContentFit({ refreshProgress: false });
         applyRuntimeErrorsPanelState();
         refreshLayoutObservers();
@@ -809,6 +810,7 @@ TEXT = r"""
       topExpandedResizeMarkup,
       requestExpandedResizeMarkup,
       backgroundUsageNotificationMarkup,
+      sessionBackgroundMarkup,
       panelMarkup,
       topExpandedMarkup,
       requestExpandedMarkup,
@@ -888,6 +890,7 @@ TEXT = r"""
     topExpandedResizeMarkup,
     requestExpandedResizeMarkup,
     backgroundUsageNotificationMarkup,
+    sessionBackgroundMarkup,
     panelMarkup,
     topExpandedMarkup,
     requestExpandedMarkup,

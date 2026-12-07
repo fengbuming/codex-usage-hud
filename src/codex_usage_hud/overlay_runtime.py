@@ -88,7 +88,12 @@ def _background_usage_notification_for_session(
     session_id: object,
 ) -> dict[str, object]:
     runtime = getattr(context, "background_usage_runtime", None)
-    notification_for_session = getattr(runtime, "notification_for_session", None)
+    session_usage = getattr(runtime, "session_usage_for_session", None)
+    notification_for_session = (
+        session_usage
+        if callable(session_usage)
+        else getattr(runtime, "notification_for_session", None)
+    )
     normalized_session_id = str(session_id or "").strip()
     if not normalized_session_id or not callable(notification_for_session):
         return {}
@@ -108,11 +113,24 @@ def _background_usage_notification_for_session(
     except (TypeError, ValueError, OverflowError):
         return {}
     event_id = str(raw.get("eventId") or "").strip()
-    if count <= 0 or not event_id:
-        return {}
     range_key = str(raw.get("range") or "today").strip().lower()
     if range_key not in {"today", "7d", "30d", "all"}:
         range_key = "today"
+    records = raw.get("records")
+    if isinstance(records, list) and records:
+        record_count = raw.get("recordCount")
+        return {
+            "sessionId": normalized_session_id,
+            "recordCount": max(record_count, len(records))
+            if isinstance(record_count, int)
+            else len(records),
+            "records": records,
+            "count": count if event_id else 0,
+            "eventId": event_id,
+            "range": range_key,
+        }
+    if count <= 0 or not event_id:
+        return {}
     return {"count": count, "eventId": event_id, "range": range_key}
 
 

@@ -6,8 +6,8 @@
   },
   "currentBundle": {
     "phase": "P6.7",
-    "sha256": "febac1a90d14f4c3fef663f2fc18622cc350b7144eccf57d250319396b2d69b1",
-    "byteLength": 1605739
+    "sha256": "952e7c2f9e4b36c3c0677240802e90f2e5efee54567785fa78c0148886961ad7",
+    "byteLength": 1621366
   },
   "sha256": "f83d65265c55143fa775f509f09ce109c2aa75a03946b42cf462cb6cbd4ea637",
   "byteLength": 548705,
@@ -44,7 +44,7 @@
     "mutationObservers": 11,
     "resizeObservers": 3,
     "setIntervals": 6,
-    "setTimeouts": 47,
+    "setTimeouts": 48,
     "kernelSetIntervals": 1,
     "kernelSetTimeouts": 11
   },
@@ -142,14 +142,14 @@
     "activity_round_expand_settle", "conversation_locate_pulse", "thread_find_refill",
     "thread_find_refill", "thread_find_open", "thread_find_identity", "thread_find_identity",
     "session_cleanup_scan_watchdog", "storage", "session_index_control_watchdog",
-    "background_usage_policy", "background_usage_request", "background_usage_fetch",
-    "codex_cli_launch_timeout", "codex_cli_launch_min_visible", "session_index_status_watchdog",
-    "native_title_restore", "native_title_restore", "native_title_reveal", "layout_settle",
-    "layout_settle", "layout_settle", "composer_layout", "layout_preview", "layout_bootstrap",
-    "layout_bootstrap", "composer_attachments", "layout_report", "active_session",
-    "active_session", "active_session", "active_session", "active_session_bootstrap",
-    "session_cleanup_search", "session_transfer_selection", "session_transfer_select_all",
-    "session_transfer_selection", "stale_guard"
+    "background_usage_policy", "session_background", "background_usage_request",
+    "background_usage_fetch", "codex_cli_launch_timeout", "codex_cli_launch_min_visible",
+    "session_index_status_watchdog", "native_title_restore", "native_title_restore",
+    "native_title_reveal", "layout_settle", "layout_settle", "layout_settle", "composer_layout",
+    "layout_preview", "layout_bootstrap", "layout_bootstrap", "composer_attachments",
+    "layout_report", "active_session", "active_session", "active_session", "active_session",
+    "active_session_bootstrap", "session_cleanup_search", "session_transfer_selection",
+    "session_transfer_select_all", "session_transfer_selection", "stale_guard"
   ],
   "timeoutInventory": [
     {"owner": "model_picker", "creation": "ctx.lifecycle.timeout(\"model_picker\", patchCodexModelPicker, delay)", "cleanup": "ctx.lifecycle.clearTimeout(timer)"},

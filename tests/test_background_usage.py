@@ -784,6 +784,57 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertTrue(store.confirm(BACKGROUND_ID, now=now))
             self.assertEqual(store.notification_index(now=now), {})
 
+    def test_proxy_title_association_uses_unique_nearby_desktop_thread(self) -> None:
+        def thread_id(timestamp_ms: int, suffix: int) -> str:
+            stamp = f"{timestamp_ms:012x}"
+            return f"{stamp[:8]}-{stamp[8:]}-7000-8000-{suffix:012x}"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            base_ts = 1_900_000_000
+            base_ms = base_ts * 1000
+            session_id = thread_id(base_ms, 1)
+            worker_id = thread_id(base_ms + 2000, 2)
+            second_session = thread_id(base_ms + 500, 3)
+            logs_path = root / "logs_2.sqlite"
+            state_path = root / "state_5.sqlite"
+            workdir = r"E:\Project\hud"
+            _create_logs(
+                logs_path,
+                [
+                    (1, base_ts + 8, "feedback_tags", "codex_feedback",
+                     _feedback_body(worker_id, "gpt-test", workdir), worker_id, WORKER_PROCESS),
+                    (2, base_ts + 9, "codex_core::session::turn", "codex_core::session::turn",
+                     _turn_body(worker_id, "gpt-test", 30, 20), worker_id, WORKER_PROCESS),
+                ],
+            )
+            _create_state_with_sessions(state_path, [(session_id, "First request", base_ts)])
+            with closing(sqlite3.connect(state_path)) as state, state:
+                state.execute("ALTER TABLE threads ADD COLUMN cwd TEXT")
+                state.execute("UPDATE threads SET cwd=?", (r"\\?\e:\project\HUD",))
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            scanner = BackgroundUsageScanner(
+                logs_path=logs_path, state_path=state_path, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0,
+                now=lambda: float(base_ts + 30),
+            )
+            scanner.scan()
+            self.assertEqual(store.session_records(session_id), {})
+            store.record_source_evidence(worker_id, "title_description")
+            self.assertTrue(scanner.scan().content_changed)
+            records = store.session_records(session_id)["records"]
+            self.assertEqual(records[0]["eventId"], worker_id)
+            self.assertEqual(records[0]["associationKind"], "title_generation_window")
+            self.assertEqual(store.detail(worker_id)["workdirAssociation"], "log_observed")
+            with closing(sqlite3.connect(state_path)) as state, state:
+                state.execute(
+                    "INSERT INTO threads VALUES(?, 'vscode', 'Second request', ?, ?)",
+                    (second_session, base_ts, workdir),
+                )
+            self.assertTrue(scanner.scan().content_changed)
+            self.assertEqual(store.session_records(session_id), {})
+            self.assertEqual(store.session_records(second_session), {})
+
     def test_ambiguous_title_prompt_stays_as_unrelated_overlay_item(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -1788,7 +1839,7 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
             finally:
                 runtime.close()
 
-    def test_runtime_refreshes_session_notification_cache_after_confirm(self) -> None:
+    def test_runtime_keeps_session_records_after_confirm(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             logs_path = root / "logs_2.sqlite"
@@ -1847,12 +1898,31 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
                         "range": "today",
                     },
                 )
+                usage = runtime.session_usage_for_session(RELATED_SESSION_ID)
+                self.assertEqual(usage["recordCount"], 1)
+                self.assertEqual(usage["count"], 1)
+                self.assertEqual(len(usage["records"]), 1)
+                record = usage["records"][0]
+                self.assertEqual(record["eventId"], BACKGROUND_ID)
+                self.assertEqual(record["featureKey"], "title_description")
+                self.assertEqual(record["totalTokens"], 30)
+                self.assertEqual(record["models"], ["gpt-test"])
+                self.assertTrue(record["unread"])
+                self.assertNotIn("prompt", record)
+                self.assertNotIn("cwd", record)
                 self.assertEqual(runtime.pending_today(), [])
                 self.assertTrue(runtime.confirm(BACKGROUND_ID))
                 self.assertEqual(
                     runtime.notification_for_session(RELATED_SESSION_ID),
                     {},
                 )
+                reviewed = runtime.session_usage_for_session(RELATED_SESSION_ID)
+                self.assertEqual(reviewed, {
+                    "recordCount": 1,
+                    "records": [{**record, "unread": False}],
+                })
+                self.assertEqual(runtime.session_usage_for_session(BACKGROUND_ID), {})
+                self.assertEqual(runtime.session_usage_for_session(RELATED_SESSION_ID), reviewed)
             finally:
                 runtime.close()
 

@@ -4,6 +4,8 @@ TEXT = r"""
   function createBackgroundUsageDomain(ctx, shared) {
       let backgroundUsagePolicySeq = 0;
       let backgroundUsagePolicyTimeoutId = 0;
+      let sessionBackground = null;
+      let sessionBackgroundTotals = null;
 
       function clearBackgroundUsagePolicyTimeout() {
         ctx.lifecycle.clearTimeout(backgroundUsagePolicyTimeoutId);
@@ -87,32 +89,186 @@ TEXT = r"""
       }
 
       function renderBackgroundUsageNotification(root, payload) {
-        const notification = payload?.backgroundUsageNotification;
+        const notification = sessionBackgroundNotification(payload);
         const count = Math.max(0, Number(notification?.count || 0));
-        const eventId = String(notification?.eventId || "").trim();
-        const range = normalizeBackgroundUsageRange(notification?.range);
-        const visible = count > 0 && !!eventId;
+        const recordCount = Number(notification?.recordCount || 0);
+        const visible = recordCount > 0;
+        if (sessionBackground && (!visible || notification.sessionId !== sessionBackground.sessionId)) {
+          closeSessionBackground(root);
+        }
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) => {
           button.dataset.visible = String(visible);
           const collapsed = button.closest(".codex-usage-hud-collapsed");
           const header = button.closest(".codex-usage-hud-panel-header");
           if (collapsed) collapsed.dataset.notificationVisible = String(visible);
           if (header) header.dataset.notificationVisible = String(visible);
-          button.dataset.eventId = visible ? eventId : "";
-          button.dataset.backgroundRange = visible ? range : "today";
           button.setAttribute("aria-hidden", String(!visible));
+          button.setAttribute("aria-expanded", String(!!sessionBackground));
           button.tabIndex = visible ? 0 : -1;
           const label = visible
-            ? `${count.toLocaleString()} 条未查看后台用量，打开用量总览`
-            : "后台用量提醒";
+            ? `关联后台记录 ${recordCount.toLocaleString()} 条${count ? `，${count.toLocaleString()} 条未查看` : ""}`
+            : "关联后台记录";
           button.title = label;
           button.setAttribute("aria-label", label);
           const badge = button.querySelector('[data-field="backgroundUsageNotificationCount"]');
           if (badge) {
-            badge.hidden = !visible;
+            badge.hidden = !count;
             badge.textContent = count > 99 ? "99+" : String(count);
           }
         });
+        if (sessionBackground) syncSessionBackground(root, notification, payload);
+      }
+
+      function sessionBackgroundNotification(payload) {
+        const notification = payload?.backgroundUsageNotification;
+        return !payload?.newSession && !payload?.pendingSession && !payload?.cachedPreview
+          && notification?.sessionId && notification.sessionId === payload?.sessionId
+          && Array.isArray(notification.records) ? notification : null;
+      }
+
+      function updateSessionBackgroundTotals(payload) {
+        sessionBackgroundTotals = { sessionId: payload?.sessionId, details: payload?.topDetails };
+      }
+
+      function positionSessionBackground(root) {
+        if (!sessionBackground) return;
+        const popup = root.querySelector("[data-session-background]");
+        if (!popup) {
+          closeSessionBackground(root);
+          return;
+        }
+        const anchor = sessionBackground.anchor;
+        const panel = anchor.closest('[data-panel="request"]');
+        const bounds = panel?.getBoundingClientRect();
+        if (!bounds?.width || !bounds.height) {
+          closeSessionBackground(root);
+          return;
+        }
+        popup.style.left = `${Math.max(8, Math.min(bounds.right - popup.offsetWidth, innerWidth - popup.offsetWidth - 8))}px`;
+        const above = bounds.top - 8;
+        const below = innerHeight - bounds.bottom - 8;
+        const openAbove = above >= Math.min(popup.scrollHeight, 200) || above >= below;
+        popup.style.maxHeight = `${Math.max(0, (openAbove ? above : below) - 8)}px`;
+        popup.style.top = `${openAbove ? Math.max(8, above - popup.offsetHeight) : bounds.bottom + 8}px`;
+      }
+
+      function closeSessionBackground(root, restoreFocus = false) {
+        if (!sessionBackground) return false;
+        const { anchor, timeout } = sessionBackground;
+        sessionBackground = null;
+        if (timeout) ctx.lifecycle.clearTimeout(timeout);
+        const popup = root.querySelector("[data-session-background]");
+        if (popup) popup.hidden = true;
+        root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) =>
+          button.setAttribute("aria-expanded", "false"));
+        if (restoreFocus) anchor.focus();
+        return true;
+      }
+
+      function syncSessionBackground(root, notification, payload, focusAction = "") {
+        const popup = root.querySelector("[data-session-background]");
+        if (!popup || !sessionBackground || !notification) return;
+        const body = popup.querySelector("[data-session-background-body]");
+        const state = sessionBackground;
+        const session = sessionBackgroundTotals?.sessionId === payload?.sessionId
+          ? sessionBackgroundTotals.details || {} : {};
+        const selected = state.eventId && notification.records.some((record) => record.eventId === state.eventId);
+        const summary = `<div class="codex-usage-hud-session-background-summary"><strong>${escapeHtml(session.sessionCost || "—")}</strong>
+          <span>会话估算</span><span>${escapeHtml(session.sessionTokens || "—")} tokens</span></div>`;
+        const rows = notification.records.map((record) => {
+          const time = backgroundUsageTime(record.lastSeenAt, { compact: true });
+          const models = (Array.isArray(record.models) ? record.models.join(" + ") : "") || "未知模型";
+          const association = record.associationKind === "title_generation_window" ? " · 推定关联" : "";
+          const active = selected && state.eventId === record.eventId;
+          const requests = active && Array.isArray(state.detail?.requests) ? state.detail.requests : [];
+          const shownRequests = requests.slice(-20);
+          const detail = !active ? "" : `<div class="codex-usage-hud-session-background-detail" role="status">${
+            state.error ? escapeHtml(state.error)
+            : !state.detail ? "正在读取请求明细…"
+            : shownRequests.length ? (requests.length > shownRequests.length ? `最近 ${shownRequests.length} 次请求` : "") + shownRequests.map((request) => `<div><span>${escapeHtml(backgroundUsageTime(request.occurredAt, { compact: true }))}</span>
+              <span>${escapeHtml(request.model || "未知模型")}</span>
+              <span>${escapeHtml(humanizeTokens(request.totalTokens || 0))} tokens</span>
+              <span>${escapeHtml(backgroundUsageFormatCost(request.estimatedCostUsd))}</span></div>`).join("")
+            : "没有可用请求明细。"
+          }</div>`;
+          return `<button type="button" data-action="session-background-detail" data-event-id="${escapeHtml(record.eventId)}" aria-expanded="${!!active}">
+            <span><strong>${record.unread ? '<i aria-label="未查看"></i>' : ""}${escapeHtml(record.featureLabel)}</strong>
+              <small>${escapeHtml(time)} · ${escapeHtml(models)} · ${escapeHtml(humanizeTokens(record.totalTokens || 0))} tokens${association}</small></span>
+            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">${active ? "⌄" : "›"}</span></span>
+          </button>${detail}`;
+        }).join("");
+        const markup = summary + `<div class="codex-usage-hud-session-background-heading">关联后台记录 · ${Number(notification.recordCount).toLocaleString()} 条
+          ${notification.recordCount > notification.records.length ? `<small>最近 ${notification.records.length} 条</small>` : ""}</div>` + rows;
+        if (state.markup !== markup) {
+          const focusId = focusAction || document.activeElement?.closest?.('[data-action="session-background-detail"]')?.dataset.eventId;
+          body.innerHTML = markup;
+          state.markup = markup;
+          if (focusId) {
+            Array.from(body.querySelectorAll('[data-action="session-background-detail"]'))
+              .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
+          }
+          positionSessionBackground(root);
+        }
+      }
+
+      function toggleSessionBackground(root, anchor) {
+        if (closeSessionBackground(root)) return;
+        const payload = currentPayload();
+        const notification = sessionBackgroundNotification(payload);
+        const popup = root.querySelector("[data-session-background]");
+        if (!notification?.records.length || !popup) return;
+        sessionBackground = { sessionId: notification.sessionId, anchor, eventId: "", requestId: "", timeout: 0 };
+        anchor.setAttribute("aria-expanded", "true");
+        popup.hidden = false;
+        syncSessionBackground(root, notification, payload);
+        popup.querySelector('[data-action="session-background-close"]').focus({ preventScroll: true });
+      }
+
+      async function selectSessionBackground(root, eventId) {
+        const payload = currentPayload();
+        const notification = sessionBackgroundNotification(payload);
+        const current = sessionBackground;
+        if (!current || notification?.sessionId !== current.sessionId) return;
+        if (!notification.records.some((record) => record.eventId === eventId)) return;
+        if (current.timeout) ctx.lifecycle.clearTimeout(current.timeout);
+        const state = { ...current, eventId: current.eventId === eventId ? "" : eventId, timeout: 0, requestId: "", detail: null, error: "" };
+        sessionBackground = state;
+        syncSessionBackground(root, notification, payload, eventId);
+        if (!state.eventId) return;
+        function finish(detail, error = "") {
+          const latest = currentPayload();
+          const records = sessionBackgroundNotification(latest);
+          if (sessionBackground !== state || records?.sessionId !== state.sessionId) return;
+          if (state.timeout) ctx.lifecycle.clearTimeout(state.timeout);
+          Object.assign(state, { detail, error, timeout: 0, requestId: "" });
+          syncSessionBackground(root, records, latest);
+        }
+        state.finish = finish;
+        state.requestId = submitBackgroundUsageCommand("backgroundUsageDetail", { eventId, markViewed: true });
+        if (state.requestId) {
+          state.timeout = ctx.lifecycle.timeout("session_background", () => finish(null, "请求明细读取超时。"), backgroundUsageRequestTimeoutMs);
+          return;
+        }
+        try {
+          const url = backgroundUsageEndpoint("/detail");
+          if (!url) throw new Error("后台用量桥接未连接。");
+          url.searchParams.set("eventId", eventId);
+          const confirmation = await fetchBackgroundUsageWithTimeout(backgroundUsageEndpoint("/confirm").toString(), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ eventId }),
+          });
+          if (!confirmation.ok || (await confirmation.json())?.status !== "ok") {
+            throw new Error("标记已读失败。");
+          }
+          if (sessionBackground !== state) return;
+          const result = await fetchBackgroundUsageWithTimeout(url.toString());
+          const data = await result.json();
+          if (!result.ok || data?.status !== "ok") throw new Error(data?.message || "请求明细读取失败。");
+          finish(data.backgroundUsageDetail);
+        } catch (error) {
+          finish(null, error?.name === "AbortError" ? "请求明细读取超时。" : error.message);
+        }
       }
 
       function markBackgroundUsageEventViewed(eventId) {
@@ -1033,6 +1189,10 @@ TEXT = r"""
             return;
           }
           if (kind === "detail") {
+            if (requestId && requestId === sessionBackground?.requestId && response.eventId === sessionBackground.eventId) {
+              sessionBackground.finish(response.payload, responseError);
+              return;
+            }
             if (requestId !== backgroundUsageState.detailRequestId) return;
             if (String(response.eventId || "") !== backgroundUsageState.selectedEventId) return;
             clearBackgroundUsageRequestTimeout("detail");
@@ -1170,6 +1330,11 @@ TEXT = r"""
       backgroundUsageFormatCost,
       normalizeBackgroundUsageRange,
       renderBackgroundUsageNotification,
+      updateSessionBackgroundTotals,
+      toggleSessionBackground,
+      closeSessionBackground,
+      selectSessionBackground,
+      positionSessionBackground,
       markBackgroundUsageEventViewed,
       backgroundUsageTime,
       backgroundUsageRedactedPrompt,

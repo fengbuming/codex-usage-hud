@@ -2143,6 +2143,7 @@ TEXT = r"""
       payload?.rendererSessionId || payload?.sessionId || "",
     );
     renderActiveSessionCandidates(root, payload || {});
+    backgroundUsageDomain.updateSessionBackgroundTotals(payload);
     renderBackgroundUsageNotification(root, payload || {});
     diagnosticsDomain.applyConnectionHealth(root, payload || {});
     applyActiveSessionSequence(payload);

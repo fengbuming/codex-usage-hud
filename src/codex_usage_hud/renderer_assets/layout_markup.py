@@ -26,11 +26,25 @@ TEXT = r"""
         return `
           <button type="button" class="codex-usage-hud-background-notification"
             data-action="background-usage-open-notification" data-visible="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-session-background"
             title="后台用量提醒" aria-label="后台用量提醒" aria-hidden="true" tabindex="-1">
             <span aria-hidden="true">▥</span>
             <span class="codex-usage-hud-background-notification-count"
               data-field="backgroundUsageNotificationCount" hidden></span>
           </button>
+        `;
+      }
+
+      function sessionBackgroundMarkup() {
+        return `
+          <section id="${rootId}-session-background" class="codex-usage-hud-session-background"
+            role="dialog" aria-label="当前会话用量" data-session-background hidden>
+            <header><strong>当前会话用量</strong>
+              <button type="button" data-action="session-background-close" aria-label="关闭当前会话用量" title="关闭">×</button>
+            </header>
+            <div data-session-background-body></div>
+            <footer>费用为本机估算 · 后台记录单列</footer>
+          </section>
         `;
       }
 

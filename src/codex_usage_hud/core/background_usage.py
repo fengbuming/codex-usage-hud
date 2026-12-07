@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from contextlib import closing
 import json
+import ntpath
 import os
+import posixpath
 import re
 import sqlite3
 from pathlib import Path
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
+from uuid import UUID
 
 from .calculator import UsageCalculator
 
@@ -38,6 +41,10 @@ VSCODE_REQUEST_RE = re.compile(
 )
 RELATED_SESSION_MAX_LAG_SECONDS = 300
 RELATED_SESSION_CLOCK_SKEW_SECONDS = 5
+TITLE_SESSION_CREATION_GAP_MS = 3_000
+EXACT_TITLE_ASSOCIATION = "exact_first_user_message"
+INFERRED_TITLE_ASSOCIATION = "title_generation_window"
+SESSION_BACKGROUND_RECORD_LIMIT = 20
 
 BACKGROUND_FEATURE_LABELS = {
     "memory_consolidation": "记忆整理",
@@ -262,7 +269,7 @@ def decode_submission_prompt(body: object) -> str:
 
 def title_description_source_prompt(prompt: object) -> str:
     """Return the exact user prompt embedded in a title-generation request."""
-    _prefix, marker, value = str(prompt or "").rpartition(
+    _prefix, marker, value = str(prompt or "").partition(
         TITLE_DESCRIPTION_USER_PROMPT_MARKER
     )
     return value.strip() if marker else ""
@@ -276,6 +283,26 @@ def visible_session_source_prompt(prompt: object) -> str:
         text = match.group(1).strip()
     match = VSCODE_REQUEST_RE.search(text)
     return match.group("request").strip() if match else text
+
+
+def _title_workdir_key(cwd: object) -> str:
+    text = str(cwd or "").strip()
+    if text.startswith("/"):
+        return posixpath.normpath(text)
+    text = text.replace("/", "\\")
+    if text[:8].lower() == "\\\\?\\unc\\":
+        text = "\\\\" + text[8:]
+    else:
+        text = text.removeprefix("\\\\?\\")
+    drive, path = ntpath.splitdrive(text)
+    return ntpath.normcase(ntpath.normpath(text)) if drive and path.startswith("\\") else ""
+
+
+def _uuid7_timestamp_ms(value: str) -> int:
+    if not _UUID_RE.fullmatch(value):
+        return 0
+    parsed = UUID(value)
+    return parsed.int >> 80 if parsed.version == 7 else 0
 
 
 def decode_request_evidence(
@@ -939,6 +966,68 @@ class BackgroundUsageStore:
                     timestamp = int(oldest[0])
         return _range_key_for_timestamp(timestamp, now)
 
+    def session_records(self, session_id: str) -> dict[str, object]:
+        """Return a bounded preview of background usage associated with one session."""
+        with closing(self._connect()) as connection, connection:
+            where = """
+                e.related_session_id=?
+                AND e.association_kind IN (?, ?)
+                AND e.classification_state='background'
+                AND e.request_count>0
+            """
+            connection.execute("BEGIN")
+            match_args = (session_id, EXACT_TITLE_ASSOCIATION, INFERRED_TITLE_ASSOCIATION)
+            total = connection.execute(
+                f"SELECT COUNT(*) FROM background_events e WHERE {where}",
+                match_args,
+            ).fetchone()[0]
+            if not total:
+                return {}
+            rows = connection.execute(
+                f"""
+                SELECT e.event_id, e.feature_key, e.feature_label, e.association_kind, e.first_seen_at,
+                       e.last_seen_at, e.confirmed_at, e.request_count, e.total_tokens,
+                       e.estimated_cost_usd, e.cost_available,
+                       (SELECT group_concat(DISTINCT r.model)
+                          FROM background_requests r
+                         WHERE r.event_id=e.event_id AND r.model<>'') AS models
+                FROM background_events e
+                WHERE {where}
+                ORDER BY e.last_seen_at DESC, e.event_id
+                LIMIT ?
+                """,
+                (*match_args, SESSION_BACKGROUND_RECORD_LIMIT),
+            ).fetchall()
+        return {
+            "recordCount": int(total),
+            "records": [
+                {
+                    "eventId": str(row["event_id"]),
+                    "featureKey": str(row["feature_key"] or UNKNOWN_FEATURE_KEY),
+                    "associationKind": str(row["association_kind"]),
+                    "featureLabel": background_feature_label(
+                        row["feature_key"], row["feature_label"]
+                    ),
+                    "firstSeenAt": _timestamp_iso(row["first_seen_at"]),
+                    "lastSeenAt": _timestamp_iso(row["last_seen_at"]),
+                    "requestCount": int(row["request_count"] or 0),
+                    "totalTokens": int(row["total_tokens"] or 0),
+                    "estimatedCostUsd": (
+                        float(row["estimated_cost_usd"] or 0.0)
+                        if row["cost_available"]
+                        else None
+                    ),
+                    "models": [
+                        model.strip()
+                        for model in str(row["models"] or "").split(",")
+                        if model.strip()
+                    ],
+                    "unread": row["confirmed_at"] is None,
+                }
+                for row in rows
+            ],
+        }
+
     def query(
         self,
         *,
@@ -1135,7 +1224,7 @@ class BackgroundUsageStore:
         association_kind = str(row["association_kind"] or "").strip()
         workdir_association = (
             "verified_session"
-            if association_kind == "exact_first_user_message"
+            if association_kind == EXACT_TITLE_ASSOCIATION
             else "log_observed"
             if cwd
             else ""
@@ -1160,6 +1249,7 @@ class BackgroundUsageStore:
             ),
             "workdirAvailable": _workdir_available(cwd),
             "workdirAssociation": workdir_association,
+            "associationKind": association_kind,
             "endpoint": str(row["endpoint"] or ""),
             "provider": str(row["provider"] or ""),
             "firstSeenAt": _timestamp_iso(row["first_seen_at"]),
@@ -1285,6 +1375,7 @@ class BackgroundUsageScanner:
                 child_threads,
                 app_visible,
                 related_session_candidates,
+                title_session_candidates,
             ) = self._state_evidence()
         except (OSError, sqlite3.Error):
             return BackgroundScanResult(diagnostics=("state_database_unavailable",))
@@ -1437,6 +1528,7 @@ class BackgroundUsageScanner:
                     child_threads=child_threads,
                     user_turn_threads=user_turn_threads,
                     related_session_candidates=related_session_candidates,
+                    title_session_candidates=title_session_candidates,
                     now_ts=now_ts,
                 )
                 target.execute(
@@ -1471,9 +1563,10 @@ class BackgroundUsageScanner:
         set[str],
         set[str],
         dict[str, list[tuple[str, int]]],
+        dict[str, list[tuple[str, int]]],
     ]:
         if not self.state_path.is_file():
-            return {}, set(), set(), {}
+            return {}, set(), set(), {}, {}
         with closing(_read_only_connection(self.state_path)) as connection:
             columns = {
                 str(row[1]) for row in connection.execute("PRAGMA table_info(threads)")
@@ -1503,6 +1596,7 @@ class BackgroundUsageScanner:
                 else set()
             )
             related_session_candidates: dict[str, list[tuple[str, int]]] = {}
+            title_session_candidates: dict[str, list[tuple[str, int]]] = {}
             if "first_user_message" in columns:
                 created_column = (
                     "created_at"
@@ -1512,8 +1606,9 @@ class BackgroundUsageScanner:
                     else ""
                 )
                 created_select = created_column or "0"
+                cwd_select = "cwd" if "cwd" in columns else "''"
                 for row in connection.execute(
-                    f"SELECT id, first_user_message, {created_select} FROM threads"
+                    f"SELECT id, first_user_message, {created_select}, {cwd_select} FROM threads"
                 ):
                     session_id = str(row[0] or "").strip()
                     first_user_message = visible_session_source_prompt(row[1])
@@ -1528,12 +1623,19 @@ class BackgroundUsageScanner:
                     related_session_candidates.setdefault(
                         first_user_message, []
                     ).append((session_id, created_at))
+                    if str(visible.get(session_id, "")).strip().lower() == "vscode":
+                        cwd = _title_workdir_key(row[3])
+                        creation_ms = _uuid7_timestamp_ms(session_id)
+                        if cwd and creation_ms and abs(creation_ms // 1000 - created_at) <= 60:
+                            title_session_candidates.setdefault(cwd, []).append(
+                                (session_id, creation_ms)
+                            )
         app_visible = {
             thread_id
             for thread_id, source in visible.items()
             if str(source or "").strip().lower() == "vscode"
         }
-        return visible, child_threads, app_visible, related_session_candidates
+        return visible, child_threads, app_visible, related_session_candidates, title_session_candidates
 
     @staticmethod
     def _related_session_id(
@@ -1545,7 +1647,7 @@ class BackgroundUsageScanner:
     ) -> str:
         if feature_key != TITLE_DESCRIPTION_FEATURE_KEY:
             return ""
-        source_prompt = title_description_source_prompt(prompt)
+        source_prompt = visible_session_source_prompt(title_description_source_prompt(prompt))
         if not source_prompt:
             return ""
         matches = {
@@ -1556,6 +1658,24 @@ class BackgroundUsageScanner:
             <= first_seen_at + RELATED_SESSION_CLOCK_SKEW_SECONDS
         }
         return next(iter(matches)) if len(matches) == 1 else ""
+
+    @staticmethod
+    def _title_session_from_context(
+        thread_id: str,
+        cwd: str,
+        seen_at: int,
+        candidates: Mapping[str, list[tuple[str, int]]],
+    ) -> str:
+        # Desktop creates the title worker shortly after the visible UUIDv7 thread.
+        worker_ms = _uuid7_timestamp_ms(thread_id)
+        if not worker_ms or not 0 <= seen_at - worker_ms // 1000 <= 60:
+            return ""
+        matches = [
+            session_id
+            for session_id, creation_ms in candidates.get(_title_workdir_key(cwd), [])
+            if 0 < worker_ms - creation_ms <= TITLE_SESSION_CREATION_GAP_MS
+        ]
+        return matches[0] if len(matches) == 1 else ""
 
     def _upsert_event(
         self,
@@ -1933,12 +2053,13 @@ class BackgroundUsageScanner:
         related_session_candidates: Mapping[str, list[tuple[str, int]]],
         now_ts: int,
         user_turn_threads: set[str] | None = None,
+        title_session_candidates: Mapping[str, list[tuple[str, int]]] | None = None,
     ) -> bool:
         changed = False
         rows = connection.execute(
             """
             SELECT event_id, thread_id, process_uuid, feature_key, prompt,
-                   first_seen_at, request_count, classification_state,
+                   cwd, first_seen_at, request_count, classification_state,
                    app_attribution, related_session_id, association_kind
             FROM background_events
             """
@@ -2052,9 +2173,23 @@ class BackgroundUsageScanner:
                 first_seen_at=int(row["first_seen_at"] or 0),
                 candidates=related_session_candidates,
             )
-            next_association_kind = (
-                "exact_first_user_message" if next_related_session_id else ""
-            )
+            next_association_kind = EXACT_TITLE_ASSOCIATION if next_related_session_id else ""
+            if (
+                not next_related_session_id
+                and not prompt
+                and next_state == "background"
+                and feature_key == TITLE_DESCRIPTION_FEATURE_KEY
+                and next_attribution == PROVIDER_PROMPT_EVIDENCE_SOURCE
+                and title_session_candidates
+            ):
+                next_related_session_id = self._title_session_from_context(
+                    thread_id,
+                    str(row["cwd"] or ""),
+                    int(row["first_seen_at"] or 0),
+                    title_session_candidates,
+                )
+                if next_related_session_id:
+                    next_association_kind = INFERRED_TITLE_ASSOCIATION
             inherited_confirmed_at: int | None = None
             if next_related_session_id and not str(row["related_session_id"] or ""):
                 confirmed = connection.execute(

@@ -1833,7 +1833,7 @@ assert.equal(pending.isNew, false);
             "if (!responseError && backgroundUsageState.selectedEventId)",
             jump_contract,
         )
-        # Auto-located open from the bottom-right badge must mark the event viewed.
+        # The settings deep link marks the selected event viewed.
         self.assertRegex(
             jump_contract,
             r"void loadBackgroundUsageDetail\(\s+"
@@ -1856,9 +1856,10 @@ assert.equal(pending.isNew, false);
         )
         open_click_contract = script[open_click_start:open_click_end]
         self.assertIn(
-            "void loadBackgroundUsageDetail(eventId, { markViewed: true })",
+            "backgroundUsageDomain.toggleSessionBackground(root, action)",
             open_click_contract,
         )
+        self.assertNotIn('renderSettingsModal("backgroundUsage")', open_click_contract)
     def test_session_management_is_the_only_storage_settings_surface(self) -> None:
         script = renderer_hud.RENDERER_HUD_SCRIPT
 

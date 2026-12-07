@@ -64,6 +64,8 @@ class BackgroundUsageRuntime:
         self._scanner_lock = threading.Lock()
         self._notification_lock = threading.Lock()
         self._notification_index: dict[str, dict[str, object]] = {}
+        self._session_records_key = ""
+        self._session_records: dict[str, object] = {}
         self._refresh_notification_index()
         self._wake = threading.Event()
         self._closed = threading.Event()
@@ -169,6 +171,17 @@ class BackgroundUsageRuntime:
         with self._notification_lock:
             notification = self._notification_index.get(normalized)
             return dict(notification) if notification is not None else {}
+
+    def session_usage_for_session(self, session_id: str) -> dict[str, object]:
+        """Project saved records and unread status on the existing renderer channel."""
+        if not session_id:
+            return {}
+        with self._notification_lock:
+            if session_id != self._session_records_key:
+                self._session_records = self.store.session_records(session_id)
+                self._session_records_key = session_id
+            notification = self._notification_index.get(session_id) or {}
+            return {**notification, **self._session_records}
 
     def range_for_event(self, event_id: object) -> str:
         return self.store.range_for_event(event_id, now=self._local_now())
@@ -286,12 +299,14 @@ class BackgroundUsageRuntime:
         return datetime.fromtimestamp(float(self._clock())).astimezone()
 
     def _refresh_notification_index(self) -> None:
-        index = self.store.notification_index(now=self._local_now())
         with self._notification_lock:
+            index = self.store.notification_index(now=self._local_now())
             self._notification_index = {
                 str(session_id): dict(notification)
                 for session_id, notification in index.items()
             }
+            self._session_records_key = ""
+            self._session_records = {}
 
     def _publish_changed(self, *, reason: str, event_id: str = "") -> None:
         publish = getattr(self.event_bus, "publish", None)

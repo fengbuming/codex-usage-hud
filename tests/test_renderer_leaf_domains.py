@@ -526,6 +526,97 @@ const domain = createBackgroundUsageDomain(ctx, shared);
     assert "background-usage-filter-cache-ok" in completed.stdout
 
 
+def test_session_background_popover_keeps_read_records_and_rejects_stale_details() -> None:
+    factory = BACKGROUND_USAGE.split(
+        "  const backgroundUsageDomain = ctx.domains.register(", 1
+    )[0]
+    harness = r"""
+const assert = require("node:assert/strict");
+const sent = [];
+const ctx = {
+  bindings: {available: () => true, send: (_, data) => sent.push(data)},
+  lifecycle: {timeout: () => 1, clearTimeout: () => {}},
+};
+const settingsCommandBindingName = "settings";
+const backgroundUsageRequestTimeoutMs = 5000;
+const escapeHtml = String;
+const humanizeTokens = String;
+global.innerWidth = 900;
+global.innerHeight = 700;
+global.document = {activeElement: null};
+const badge = {};
+const collapsed = {dataset: {}};
+const trigger = {
+  attributes: {}, dataset: {},
+  closest: selector => selector === '[data-panel="request"]'
+    ? {getBoundingClientRect: () => ({width:400,height:24,top:645,right:720,bottom:669})}
+    : collapsed,
+  querySelector: () => badge,
+  setAttribute: function(key, value) { this.attributes[key] = value; },
+  focus() {},
+};
+const body = {innerHTML:"",querySelectorAll: () => []};
+const popup = {
+  hidden:true, style:{}, offsetWidth:370, offsetHeight:220, scrollHeight:220,
+  querySelector: selector => selector === "[data-session-background-body]" ? body : {focus() {}},
+};
+const root = {querySelector: () => popup, querySelectorAll: () => [trigger]};
+const record = {
+  eventId:"event-1", featureLabel:"任务标题与描述", models:["gpt-test"],
+  totalTokens:1200, estimatedCostUsd:.01, unread:true,
+};
+let payload = {
+  sessionId:"session-a", topDetails:{sessionCost:"$0.21",sessionTokens:"122k"},
+  backgroundUsageNotification:{sessionId:"session-a",recordCount:1,count:1,records:[record]},
+};
+const currentPayload = () => payload;
+const backgroundUsageState = {detailRequestId:""};
+const domain = createBackgroundUsageDomain(ctx, {});
+(async () => {
+  domain.updateSessionBackgroundTotals(payload);
+  domain.renderBackgroundUsageNotification(root,payload);
+  assert.equal(trigger.dataset.visible,"true");
+  assert.equal(badge.hidden,false);
+  domain.toggleSessionBackground(root,trigger);
+  assert.equal(popup.hidden,false);
+  assert.match(body.innerHTML,/\$0\.21/);
+  assert.equal(popup.style.top,"417px");
+  assert.equal(sent.length,0);
+  await domain.selectSessionBackground(root,"different-session-record");
+  assert.equal(sent.length,0);
+  await domain.selectSessionBackground(root,"event-1");
+  assert.equal(sent[0].action,"backgroundUsageDetail");
+  assert.equal(sent[0].markViewed,true);
+  const detail = {kind:"detail",requestId:sent[0].requestId,eventId:"event-1",
+    payload:{requests:[{model:"detail-model",totalTokens:1200,estimatedCostUsd:.01}]}};
+  payload.backgroundUsageNotification = {...payload.backgroundUsageNotification,count:0,records:[{...record,unread:false}]};
+  domain.apply(root,{...payload,settingsCommandStatus:{backgroundUsageResponse:detail}});
+  assert.equal(trigger.dataset.visible,"true");
+  assert.equal(badge.hidden,true);
+  assert.match(body.innerHTML,/detail-model/);
+  await domain.selectSessionBackground(root,"event-1");
+  await domain.selectSessionBackground(root,"event-1");
+  payload = {...payload,sessionId:"session-b"};
+  domain.renderBackgroundUsageNotification(root,payload);
+  assert.equal(trigger.dataset.visible,"false");
+  assert.equal(popup.hidden,true);
+  const snapshot = body.innerHTML;
+  domain.apply(root,{...payload,settingsCommandStatus:{backgroundUsageResponse:{...detail,requestId:sent[1].requestId}}});
+  assert.equal(popup.hidden,true);
+  assert.equal(body.innerHTML,snapshot);
+})().catch(error => {console.error(error);process.exitCode=1;});
+"""
+    completed = subprocess.run(
+        ["node", "--input-type=commonjs"],
+        input=factory + harness,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
 def test_background_usage_policy_action_is_exported_and_sends_command() -> None:
     background_usage_factory = BACKGROUND_USAGE.split(
         "  const backgroundUsageDomain = ctx.domains.register(", 1
