@@ -219,15 +219,21 @@ TEXT = r"""
     const fitRequired = widths[0]
       + (Math.max(0, ...widths.slice(1)) * (rails.length - 1))
       + (gap * Math.max(0, rails.length - 1));
+    // Full-width rails stop clipping their labels, but the strip still extends
+    // past the viewport when the HUD has run into the native title.
+    const titleOverflow = rails.length === 3 && required > available + 1
+      && ctx.domains?.get("layout")?.collapsedTopCoversNativeTitle?.(
+        node.closest?.('[data-panel="top"]'),
+      ) === true;
     const renderedClipped = rails.map(progressRailContentClipped);
     const renderedClippedKnown = renderedClipped.every((value) => value !== null);
-    const clipped = renderedClippedKnown
+    const clipped = titleOverflow || (renderedClippedKnown
       ? renderedClipped.some(Boolean)
-      : required > available + 1;
+      : required > available + 1);
     return {
       rails, widths, available, required, fitRequired,
-      clipped,
-      scrolling: rails.length > 1 && clipped && !(tailShare > collapsedTailPeekWidth),
+      clipped, titleOverflow,
+      scrolling: titleOverflow || (rails.length > 1 && clipped && !(tailShare > collapsedTailPeekWidth)),
     };
   }
 

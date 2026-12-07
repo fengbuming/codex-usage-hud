@@ -154,6 +154,27 @@ const revealLeft = () => Number.parseFloat(panel.style.left);
         assert.equal(revealed(), false);
         """,
         """
+        assert.equal(collapsedTopCoversNativeTitle(panel), true);
+        panel.dataset.expanded = 'true';
+        assert.equal(collapsedTopCoversNativeTitle(panel), false);
+        panel.dataset.expanded = 'false';
+        panel.dataset.awaitingChrome = 'true';
+        assert.equal(collapsedTopCoversNativeTitle(panel), false);
+        delete panel.dataset.awaitingChrome;
+
+        textRects = [rect(25, 14, 90, 31)];
+        nativeTitleRevealObserver.callback();
+        assert.equal(collapsedTopCoversNativeTitle(panel), false);
+        flushFrames();
+        assert.deepEqual(contentFitRefreshes, [{refreshProgress: false, fitGeometry: false}]);
+
+        panelRect = rect(70, 8, 430, 42);
+        document.dispatch('transitionend', {target: panel, propertyName: 'left'});
+        assert.equal(collapsedTopCoversNativeTitle(panel), true);
+        flushFrames();
+        assert.equal(contentFitRefreshes.length, 2);
+        """,
+        """
         move(40); advance(149); assert.equal(revealed(), false);
         move(45); advance(1); assert.equal(revealed(), true);
         assert.ok(revealWidth() < 310); assert.ok(revealLeft() > 120);
@@ -252,7 +273,7 @@ const revealLeft = () => Number.parseFloat(panel.style.left);
         move(600); advance(150); assert.equal(revealed(), false);
         """,
     ],
-    ids=["toolbar-title", "hidden-toolbar-fallback", "toolbar-title-replacement", "ambiguous-toolbar", "short-title", "native-clipping", "hover-and-restore", "content-fit-right-anchor", "expanded-content-fit-right-anchor", "cancel-and-drag", "restore-remeasure-cancel", "overlays-and-focus", "invalidation-and-teardown", "fit-width-matches-collapsed-layout"],
+    ids=["toolbar-title", "hidden-toolbar-fallback", "toolbar-title-replacement", "ambiguous-toolbar", "short-title", "native-clipping", "content-fit-overlap", "hover-and-restore", "content-fit-right-anchor", "expanded-content-fit-right-anchor", "cancel-and-drag", "restore-remeasure-cancel", "overlays-and-focus", "invalidation-and-teardown", "fit-width-matches-collapsed-layout"],
 )
 def test_native_title_reveal_behavior(scenario: str) -> None:
     controller = GESTURES[GESTURES.index("      let nativeTitleRevealGeometry;"):]

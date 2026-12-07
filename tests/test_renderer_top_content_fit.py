@@ -26,6 +26,9 @@ const rails = () => railWidths.map(width => ({
   querySelector: () => ({scrollWidth: width - 2, getBoundingClientRect: () => ({width: width - 2})}),
 }));
 let items = rails();
+let coversNativeTitle = false;
+const budgetContext = {domains: {get: name => name === 'layout'
+  ? {collapsedTopCoversNativeTitle: () => coversNativeTitle} : null}};
 const viewport = {classList: {contains: () => true}, get clientWidth() {return available}};
 const strip = {
   classList: {contains: () => true}, isConnected: true, parentElement: viewport,
@@ -77,7 +80,7 @@ def run_behavior(checks: str, *, sync: bool = False) -> None:
     anchors = helpers + ANCHORS[ANCHORS.index("      function topAnchor"):ANCHORS.index("      function footerControlRects")]
     refresh = OBSERVERS[OBSERVERS.index("      function refreshTopContentFit"):OBSERVERS.index("      function applyPanelToggleGeometry")]
     controller = OBSERVERS[:OBSERVERS.index("      function applyPanelToggleGeometry")] if sync else refresh
-    script = HARNESS + budget + "const budgetDomain = createBudgetDomain({}, {});\n" + anchors + controller + checks
+    script = HARNESS + budget + "const budgetDomain = createBudgetDomain(budgetContext, {});\n" + anchors + controller + checks
     result = subprocess.run(
         ["node", "--input-type=commonjs", "-"],
         input=script, text=True, encoding="utf-8", capture_output=True, timeout=10,
@@ -500,6 +503,58 @@ assert.ok(strip.style.removals === removals);
 assert.notEqual(strip.style['--codex-usage-hud-progress-strip-distance'], oldDistance);
 assert.equal(strip.dataset.layoutSignature, '160,235,215|404');
 ''')
+
+
+def test_covered_title_scrolls_full_rails_until_the_strip_fits() -> None:
+    run_behavior(r'''
+const ctx = {lifecycle: {active: () => true}};
+const runtimeIsCurrent = () => true;
+const noop = () => {};
+const positionStartupBubble = noop, positionRestReminderBubble = noop;
+const applyPanelStates = noop, applyRuntimeErrorsPanelState = noop;
+const refreshLayoutObservers = noop, startBootstrapObserver = noop;
+const desktopChromeMissing = () => false, desiredHeight = () => 36;
+const refreshAllMarquees = noop;
+document.getElementById = () => ({querySelector: () => panel});
+function applyRect(_panel, left, top, width, height) {
+  panel.rect = {left, top, width, height}; available = width - 51;
+}
+// A compact overflow badge can fit even when its full copy needs more space.
+const copy = {clientWidth: 60, scrollWidth: 60};
+for (const rail of items) {
+  const queryProbe = rail.querySelector;
+  rail.querySelector = selector => selector.includes('size-probe')
+    ? queryProbe() : {children: [copy]};
+}
+syncPosition(['top']);
+assert.equal(strip.dataset.overflow, undefined);
+
+coversNativeTitle = true;
+syncPosition(['top']);
+assert.deepEqual(panel.rect, {left: 500, top: 15, width: 451, height: 36});
+assert.equal(strip.dataset.overflow, 'true');
+assert.deepEqual(items.map(rail => rail.style.width), ['160px', '170px', '170px']);
+assert.equal(strip.style['--codex-usage-hud-progress-strip-distance'], '114px');
+const removals = strip.style.removals;
+refreshTopContentFit();
+syncPosition(['top']);
+assert.equal(strip.dataset.overflow, 'true');
+assert.equal(strip.style.removals, removals);
+
+coversNativeTitle = false;
+refreshTopContentFit({refreshProgress: false, fitGeometry: false});
+assert.equal(strip.dataset.overflow, undefined);
+assert.equal(strip.style.gridTemplateColumns, '160px minmax(0, 1fr) minmax(0, 1fr)');
+
+coversNativeTitle = true;
+syncPosition(['top']);
+assert.equal(strip.dataset.overflow, 'true');
+slot = {left: 300, right: 951, width: 651};
+syncPosition(['top']);
+assert.equal(panel.rect.width, 565);
+assert.equal(panel.rect.left + panel.rect.width, 951);
+assert.equal(strip.dataset.overflow, undefined);
+''', sync=True)
 
 
 def test_overflow_mode_does_not_reflow_tail_rails_near_fit_boundary() -> None:

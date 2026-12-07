@@ -154,6 +154,7 @@ TEXT = r"""
       }
 
       let nativeTitleRevealGeometry;
+      let nativeTitleTextGeometry;
       let nativeTitleRevealPanel = null;
       let nativeTitleRevealPointer = null;
       let nativeTitleRevealTimer = 0;
@@ -224,14 +225,23 @@ TEXT = r"""
         clearNativeTitleReveal();
         nativeTitleRevealPointer = null;
         nativeTitleRevealGeometry = undefined;
+        nativeTitleTextGeometry = undefined;
         ctx.frames.cancel("native_title_reveal");
       }
 
-      function invalidateNativeTitleReveal() {
+      function invalidateNativeTitleReveal({ refreshContent = false } = {}) {
         clearNativeTitleReveal();
         nativeTitleRevealGeometry = undefined;
+        nativeTitleTextGeometry = undefined;
         if (nativeTitleRevealPointer) {
           ctx.frames.schedule("native_title_reveal", updateNativeTitleReveal);
+        }
+        if (refreshContent) {
+          ctx.frames.schedule("native_title_content", () => {
+            if (!nativeTitleRevealPanel && !nativeTitleContentFitTimer) {
+              refreshTopContentFit({ refreshProgress: false, fitGeometry: false });
+            }
+          });
         }
       }
 
@@ -250,15 +260,14 @@ TEXT = r"""
           && point.y >= rect.top && point.y < rect.bottom;
       }
 
-      function measureNativeTitleReveal() {
-        const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
+      function measureNativeTitleText() {
         // New Desktop builds render the title in the main chat toolbar,
         // outside the shell header's (now empty) anchor surface.
         const toolbarTitle = document.querySelector(
           '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
         );
         const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
-        if (!visible(panel) || !visible(header)) return null;
+        if (!visible(header)) return null;
         const candidates = Array.from(header.querySelectorAll([
           "[data-thread-title]",
           "[data-testid*='thread-title' i]",
@@ -273,13 +282,10 @@ TEXT = r"""
         // Ambiguous chrome must never make an unrelated HUD disappear.
         if (titles.length !== 1) return null;
         const title = titles[0];
-        const observed = [header, title, panel];
+        const observed = [header, title];
         if (observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
           nativeTitleRevealObserver?.disconnect();
-          // The panel is resized by the reveal animation itself. Observing it
-          // would immediately invalidate the animation on every frame.
-          observed.filter((node) => node !== panel)
-            .forEach((node) => nativeTitleRevealObserver?.observe(node));
+          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
           nativeTitleRevealObserved = observed;
         }
         let clip = nativeTitleRectIntersection(title.getBoundingClientRect(), {
@@ -311,6 +317,33 @@ TEXT = r"""
             if (clipped) textRects.push(clipped);
           }
         }
+        return { title, textRects };
+      }
+
+      function getNativeTitleTextGeometry() {
+        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false) {
+          nativeTitleTextGeometry = measureNativeTitleText();
+        }
+        return nativeTitleTextGeometry;
+      }
+
+      function collapsedTopCoversNativeTitle(panel) {
+        if (!visible(panel) || panel.dataset.expanded === "true"
+          || panel.dataset.awaitingChrome === "true" || panel.dataset.nativeTitleReveal === "true") return false;
+        const geometry = getNativeTitleTextGeometry();
+        if (!geometry) return false;
+        if (typeof activeSessionTitleIsNewSession === "function"
+          && activeSessionTitleIsNewSession(geometry.title.textContent)) return false;
+        const cover = panel.getBoundingClientRect();
+        return geometry.textRects.some((rect) => nativeTitleRectIntersection(rect, cover));
+      }
+
+      function measureNativeTitleReveal() {
+        const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
+        if (!visible(panel)) return null;
+        const geometry = getNativeTitleTextGeometry();
+        if (!geometry) return null;
+        const { title, textRects } = geometry;
         const cover = panel.getBoundingClientRect();
         if (!textRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
         const settings = panel.querySelector?.(".codex-usage-hud-settings-button");
@@ -440,7 +473,15 @@ TEXT = r"""
 
       function installNativeTitleReveal() {
         const scope = ctx.lifecycle.scope("native_title_reveal");
-        nativeTitleRevealObserver = ctx.observers.set("native_title_reveal", new ResizeObserver(invalidateNativeTitleReveal));
+        nativeTitleRevealObserver = ctx.observers.set("native_title_reveal", new ResizeObserver(() => {
+          invalidateNativeTitleReveal({ refreshContent: true });
+        }));
+        scope.listen(document, "transitionend", (event) => {
+          if (event.target?.dataset?.panel === "top" && /^(width|left)$/.test(event.propertyName)
+            && !nativeTitleRevealPanel && !nativeTitleContentFitTimer) {
+            invalidateNativeTitleReveal({ refreshContent: true });
+          }
+        });
         scope.listen(document, "pointermove", (event) => {
           if (event.buttons || (event.pointerType && event.pointerType !== "mouse")) {
             resetNativeTitleReveal();

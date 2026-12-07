@@ -74,7 +74,7 @@ TEXT = r"""
         startBootstrapObserver();
       }
 
-      function refreshTopContentFit({ refreshProgress = true, forceCollapsed = false } = {}) {
+      function refreshTopContentFit({ refreshProgress = true, forceCollapsed = false, fitGeometry = true } = {}) {
         if (document.hidden) return;
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
         if (!panel) return;
@@ -95,6 +95,7 @@ TEXT = r"""
           const layout = budgetDomain.measureCollapsedProgressStrip(strip);
           if (layout?.clipped) panel.dataset.topContentScroll = "true";
           else delete panel.dataset.topContentScroll;
+          if (!refreshProgress && layout?.titleOverflow) budgetDomain.refreshCollapsedProgressStrip(strip);
           const resetOverflowSnapshot = () => {
             if (!strip) return null;
             delete strip.dataset.overflow;
@@ -108,7 +109,7 @@ TEXT = r"""
             if (settledLayout?.clipped) panel.dataset.topContentScroll = "true";
             else delete panel.dataset.topContentScroll;
           }
-          if (wasExpanded) return;
+          if (wasExpanded || !fitGeometry) return;
           if (
             !state?.manual
             && typeof fitTopContentRect === "function"
@@ -377,7 +378,7 @@ TEXT = r"""
         // Legacy contract markers: scheduleForPanels(["top"], { invalidateTop: true });
         // scheduleForPanels(["request"]);
         // Legacy contract marker: if (!layoutMutationTouchesTextInput(mutation) && mutationTouchesComposerModeControl(mutation))
-        if (touchesHeaderTitle || touchesToolbarTitle) invalidateNativeTitleReveal();
+        if (touchesHeaderTitle || touchesToolbarTitle) invalidateNativeTitleReveal({ refreshContent: true });
         if ((touchesHeaderTitle && !getPanelState("top").manual) || touchesHeaderControls) {
           invalidateHeaderAnchor();
           scheduleForPanels(["top"], { invalidateTop: true });
@@ -795,6 +796,7 @@ TEXT = r"""
       ctx.observers.clear("layout_preview");
       ctx.lifecycle.disposeScope("native_title_reveal");
       ctx.observers.clear("native_title_reveal");
+      ctx.frames.cancel("native_title_content");
       return true;
     }
 
@@ -846,6 +848,7 @@ TEXT = r"""
       manualTopRect,
       syncPosition,
       refreshTopContentFit,
+      collapsedTopCoversNativeTitle,
       applyPanelToggleGeometry,
       syncPositionSettled,
       scheduleForPanels,

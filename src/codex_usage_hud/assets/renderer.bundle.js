@@ -1814,15 +1814,21 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     const fitRequired = widths[0]
       + (Math.max(0, ...widths.slice(1)) * (rails.length - 1))
       + (gap * Math.max(0, rails.length - 1));
+    // Full-width rails stop clipping their labels, but the strip still extends
+    // past the viewport when the HUD has run into the native title.
+    const titleOverflow = rails.length === 3 && required > available + 1
+      && ctx.domains?.get("layout")?.collapsedTopCoversNativeTitle?.(
+        node.closest?.('[data-panel="top"]'),
+      ) === true;
     const renderedClipped = rails.map(progressRailContentClipped);
     const renderedClippedKnown = renderedClipped.every((value) => value !== null);
-    const clipped = renderedClippedKnown
+    const clipped = titleOverflow || (renderedClippedKnown
       ? renderedClipped.some(Boolean)
-      : required > available + 1;
+      : required > available + 1);
     return {
       rails, widths, available, required, fitRequired,
-      clipped,
-      scrolling: rails.length > 1 && clipped && !(tailShare > collapsedTailPeekWidth),
+      clipped, titleOverflow,
+      scrolling: titleOverflow || (rails.length > 1 && clipped && !(tailShare > collapsedTailPeekWidth)),
     };
   }
 
@@ -27381,6 +27387,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       let nativeTitleRevealGeometry;
+      let nativeTitleTextGeometry;
       let nativeTitleRevealPanel = null;
       let nativeTitleRevealPointer = null;
       let nativeTitleRevealTimer = 0;
@@ -27451,14 +27458,23 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         clearNativeTitleReveal();
         nativeTitleRevealPointer = null;
         nativeTitleRevealGeometry = undefined;
+        nativeTitleTextGeometry = undefined;
         ctx.frames.cancel("native_title_reveal");
       }
 
-      function invalidateNativeTitleReveal() {
+      function invalidateNativeTitleReveal({ refreshContent = false } = {}) {
         clearNativeTitleReveal();
         nativeTitleRevealGeometry = undefined;
+        nativeTitleTextGeometry = undefined;
         if (nativeTitleRevealPointer) {
           ctx.frames.schedule("native_title_reveal", updateNativeTitleReveal);
+        }
+        if (refreshContent) {
+          ctx.frames.schedule("native_title_content", () => {
+            if (!nativeTitleRevealPanel && !nativeTitleContentFitTimer) {
+              refreshTopContentFit({ refreshProgress: false, fitGeometry: false });
+            }
+          });
         }
       }
 
@@ -27477,15 +27493,14 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && point.y >= rect.top && point.y < rect.bottom;
       }
 
-      function measureNativeTitleReveal() {
-        const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
+      function measureNativeTitleText() {
         // New Desktop builds render the title in the main chat toolbar,
         // outside the shell header's (now empty) anchor surface.
         const toolbarTitle = document.querySelector(
           '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
         );
         const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
-        if (!visible(panel) || !visible(header)) return null;
+        if (!visible(header)) return null;
         const candidates = Array.from(header.querySelectorAll([
           "[data-thread-title]",
           "[data-testid*='thread-title' i]",
@@ -27500,13 +27515,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         // Ambiguous chrome must never make an unrelated HUD disappear.
         if (titles.length !== 1) return null;
         const title = titles[0];
-        const observed = [header, title, panel];
+        const observed = [header, title];
         if (observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
           nativeTitleRevealObserver?.disconnect();
-          // The panel is resized by the reveal animation itself. Observing it
-          // would immediately invalidate the animation on every frame.
-          observed.filter((node) => node !== panel)
-            .forEach((node) => nativeTitleRevealObserver?.observe(node));
+          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
           nativeTitleRevealObserved = observed;
         }
         let clip = nativeTitleRectIntersection(title.getBoundingClientRect(), {
@@ -27538,6 +27550,33 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             if (clipped) textRects.push(clipped);
           }
         }
+        return { title, textRects };
+      }
+
+      function getNativeTitleTextGeometry() {
+        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false) {
+          nativeTitleTextGeometry = measureNativeTitleText();
+        }
+        return nativeTitleTextGeometry;
+      }
+
+      function collapsedTopCoversNativeTitle(panel) {
+        if (!visible(panel) || panel.dataset.expanded === "true"
+          || panel.dataset.awaitingChrome === "true" || panel.dataset.nativeTitleReveal === "true") return false;
+        const geometry = getNativeTitleTextGeometry();
+        if (!geometry) return false;
+        if (typeof activeSessionTitleIsNewSession === "function"
+          && activeSessionTitleIsNewSession(geometry.title.textContent)) return false;
+        const cover = panel.getBoundingClientRect();
+        return geometry.textRects.some((rect) => nativeTitleRectIntersection(rect, cover));
+      }
+
+      function measureNativeTitleReveal() {
+        const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
+        if (!visible(panel)) return null;
+        const geometry = getNativeTitleTextGeometry();
+        if (!geometry) return null;
+        const { title, textRects } = geometry;
         const cover = panel.getBoundingClientRect();
         if (!textRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
         const settings = panel.querySelector?.(".codex-usage-hud-settings-button");
@@ -27667,7 +27706,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
 
       function installNativeTitleReveal() {
         const scope = ctx.lifecycle.scope("native_title_reveal");
-        nativeTitleRevealObserver = ctx.observers.set("native_title_reveal", new ResizeObserver(invalidateNativeTitleReveal));
+        nativeTitleRevealObserver = ctx.observers.set("native_title_reveal", new ResizeObserver(() => {
+          invalidateNativeTitleReveal({ refreshContent: true });
+        }));
+        scope.listen(document, "transitionend", (event) => {
+          if (event.target?.dataset?.panel === "top" && /^(width|left)$/.test(event.propertyName)
+            && !nativeTitleRevealPanel && !nativeTitleContentFitTimer) {
+            invalidateNativeTitleReveal({ refreshContent: true });
+          }
+        });
         scope.listen(document, "pointermove", (event) => {
           if (event.buttons || (event.pointerType && event.pointerType !== "mouse")) {
             resetNativeTitleReveal();
@@ -28629,7 +28676,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         startBootstrapObserver();
       }
 
-      function refreshTopContentFit({ refreshProgress = true, forceCollapsed = false } = {}) {
+      function refreshTopContentFit({ refreshProgress = true, forceCollapsed = false, fitGeometry = true } = {}) {
         if (document.hidden) return;
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
         if (!panel) return;
@@ -28650,6 +28697,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           const layout = budgetDomain.measureCollapsedProgressStrip(strip);
           if (layout?.clipped) panel.dataset.topContentScroll = "true";
           else delete panel.dataset.topContentScroll;
+          if (!refreshProgress && layout?.titleOverflow) budgetDomain.refreshCollapsedProgressStrip(strip);
           const resetOverflowSnapshot = () => {
             if (!strip) return null;
             delete strip.dataset.overflow;
@@ -28663,7 +28711,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             if (settledLayout?.clipped) panel.dataset.topContentScroll = "true";
             else delete panel.dataset.topContentScroll;
           }
-          if (wasExpanded) return;
+          if (wasExpanded || !fitGeometry) return;
           if (
             !state?.manual
             && typeof fitTopContentRect === "function"
@@ -28932,7 +28980,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         // Legacy contract markers: scheduleForPanels(["top"], { invalidateTop: true });
         // scheduleForPanels(["request"]);
         // Legacy contract marker: if (!layoutMutationTouchesTextInput(mutation) && mutationTouchesComposerModeControl(mutation))
-        if (touchesHeaderTitle || touchesToolbarTitle) invalidateNativeTitleReveal();
+        if (touchesHeaderTitle || touchesToolbarTitle) invalidateNativeTitleReveal({ refreshContent: true });
         if ((touchesHeaderTitle && !getPanelState("top").manual) || touchesHeaderControls) {
           invalidateHeaderAnchor();
           scheduleForPanels(["top"], { invalidateTop: true });
@@ -29350,6 +29398,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       ctx.observers.clear("layout_preview");
       ctx.lifecycle.disposeScope("native_title_reveal");
       ctx.observers.clear("native_title_reveal");
+      ctx.frames.cancel("native_title_content");
       return true;
     }
 
@@ -29401,6 +29450,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       manualTopRect,
       syncPosition,
       refreshTopContentFit,
+      collapsedTopCoversNativeTitle,
       applyPanelToggleGeometry,
       syncPositionSettled,
       scheduleForPanels,
