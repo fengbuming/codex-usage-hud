@@ -638,8 +638,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   let backgroundUsageQueryTimeoutId = 0;
   let backgroundUsageDetailTimeoutId = 0;
   const backgroundUsageBodyScrollTops = new Map();
-  const backgroundUsageHistoryScrollTops = new Map();
-  const backgroundUsageDetailScrollTops = new Map();
+  const backgroundUsageRankScrollTops = new Map();
   const backgroundUsageState = {
     range: "7d",
     scope: "sessions",
@@ -8245,7 +8244,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const priced = Number(coverage?.pricedEventCount || 0);
         const requests = Number(coverage?.totalEventCount || 0);
         return `<div class="codex-usage-hud-overview-total">
-          <div><span>${label}</span><strong>${busy ? "—" : escapeHtml(usageInsightsFormatCost(amount))}</strong></div>
+          <div class="codex-usage-hud-overview-estimate"><span>${label}</span><strong>${busy ? "—" : escapeHtml(usageInsightsFormatCost(amount))}</strong></div>
           ${busy ? "" : `<div><b>${escapeHtml(usageInsightsFormatTokens(tokens))}</b> tokens · ${Number(count || 0).toLocaleString()} ${countUnit}
             ${requests > 0 ? `<span class="codex-usage-hud-overview-coverage" data-partial="${priced < requests}">已计价 ${priced.toLocaleString()}/${requests.toLocaleString()} 笔</span>` : ""}
           </div>`}
@@ -8265,12 +8264,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const peak = Math.max(...amounts.map((amount) => Number.isFinite(amount) ? amount : 0));
         const exponent = 10 ** Math.floor(Math.log10(peak));
         const ceiling = Math.ceil(peak / exponent) * exponent;
-        const axis = [ceiling, ceiling * 2 / 3, ceiling / 3, 0];
-        const formatTick = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
         return `<figure class="codex-usage-hud-overview-chart" aria-label="每日会话估算费用">
-          <div class="codex-usage-hud-overview-axis" aria-hidden="true">
-            ${axis.map((amount) => `<span>$${formatTick.format(amount)}</span>`).join("")}
-          </div>
           <div class="codex-usage-hud-overview-bars">
             ${days.map((day, index) => {
               const amount = amounts[index];
@@ -8302,12 +8296,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const error = String(data?.error || usageInsightsState.error || "");
         const loading = !data || state === "idle" || state === "loading";
         const unavailable = error || state === "error" || state === "failed";
-        const rankingRows = sessions.map((session) => {
+        const rankingRows = sessions.map((session, index) => {
           const id = String(session?.id || session?.sessionId || "");
           const title = usageInsightsRankLabel(session, "sessions");
           const value = mode === "cost" ? usageInsightsFormatCost(session.costUsd) : usageInsightsFormatTokens(session.tokens);
           return `<button type="button" class="codex-usage-hud-overview-rank-row" data-action="background-usage-session-select"
             data-usage-session-id="${escapeHtml(id)}" aria-pressed="${!!id && id === selectedId}" ${id ? "" : "disabled"}>
+            <span class="codex-usage-hud-overview-rank-index">${index + 1}</span>
             <span title="${escapeHtml(title)}">${escapeHtml(title)}</span><strong>${escapeHtml(value)}</strong>
           </button>`;
         }).join("");
@@ -8315,21 +8310,27 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${loading && !unavailable}">
           ${usageOverviewHeading("sessions", scoped.background,
             usageOverviewTotal("会话估算费用", totals.costUsd, totals.tokens, totals.sessionCount, "个会话", scoped.costCoverage, loading || !!unavailable))}
+          <div class="codex-usage-hud-overview-content">
           ${unavailable
             ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error || "会话用量读取失败。")}</div>`
             : loading ? '<div class="codex-usage-hud-background-empty" role="status">正在汇总会话用量…</div>'
             : `<div class="codex-usage-hud-overview-session">
-                <section><div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>按日 · USD</small></div>${usageOverviewTrend(data, range)}</section>
-                <section><div class="codex-usage-hud-overview-section-head"><h3>高消耗会话</h3>
+                <section><div class="codex-usage-hud-overview-section-head"><h3>高消耗会话 <small>Top 10</small></h3>
                   <div class="codex-usage-hud-overview-controls" role="group" aria-label="排行依据">
                     <button type="button" data-action="background-usage-sort" data-usage-sort="cost" aria-pressed="${mode === "cost"}">估算费用</button>
                     <button type="button" data-action="background-usage-sort" data-usage-sort="usage" aria-pressed="${mode === "usage"}">Tokens</button>
                   </div></div>
-                  <div class="codex-usage-hud-overview-rank-label"><span>会话</span><span>${mode === "cost" ? "估算 USD" : "Tokens"}</span></div>
-                  ${rankingRows || '<div class="codex-usage-hud-background-empty">本期没有可排行的会话。</div>'}
-                  ${selected ? `<div class="codex-usage-hud-overview-rank-detail" data-session-ranking-detail="true">${backgroundUsageSessionRankingDetailHtml(selected, mode)}</div>` : ""}
+                  <div class="codex-usage-hud-overview-rank-label"><span>排名</span><span>会话</span><span>${mode === "cost" ? "估算 USD" : "Tokens"}</span></div>
+                  ${rankingRows ? `<div class="codex-usage-hud-overview-rank-scroll" data-overview-rank-mode="${mode}"
+                    tabindex="0" role="region" aria-label="高消耗会话排名">${rankingRows}</div>` : '<div class="codex-usage-hud-background-empty">本期没有可排行的会话。</div>'}
                 </section>
+                <section class="codex-usage-hud-overview-trend">
+                  <div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>按日 · USD</small></div>
+                  ${usageOverviewTrend(data, range)}
+                </section>
+                ${selected ? `<section class="codex-usage-hud-overview-rank-detail" data-session-ranking-detail="true">${backgroundUsageSessionRankingDetailHtml(selected, mode)}</section>` : ""}
               </div>`}
+          </div>
         </div>`;
       }
 
@@ -8360,7 +8361,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           ${usageOverviewHeading(scope, backgroundUsageState.range === "all" ? null : sourceCounts,
             usageOverviewTotal(pending ? "待确认记录估算费用" : featureLabel ? `${escapeHtml(featureLabel)}估算费用` : "已识别后台估算费用",
               summary.estimatedCostUsd, summary.totalTokens, summary.eventCount, "条记录", coverage, !data))}
-          <section class="codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
+          <section class="codex-usage-hud-overview-content codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
             ${feature ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-feature" data-usage-feature="">‹ 全部功能</button>' : ""}
             ${error ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error)}</div>` : ""}
             ${rows ? `<div class="codex-usage-hud-overview-list-label">
@@ -8387,27 +8388,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const panel = body?.querySelector?.('[data-background-usage-root="true"]');
         if (!body || !panel) return;
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
-        const history = panel.querySelector(".codex-usage-hud-background-history");
-        const detail = panel.querySelector(".codex-usage-hud-background-detail");
-        const detailEventId = String(
-          detail?.dataset?.backgroundUsageDetailEventId || "",
-        );
-        if (filterKey) {
-          backgroundUsageBodyScrollTops.set(filterKey, Number(body.scrollTop || 0));
-          backgroundUsageHistoryScrollTops.set(
-            filterKey,
-            Number(history?.scrollTop || 0),
-          );
-        }
-        if (
-          detailEventId
-          && detail?.dataset?.backgroundUsageDetailLoaded === "true"
-        ) {
-          backgroundUsageDetailScrollTops.set(
-            detailEventId,
-            Number(detail?.scrollTop || 0),
-          );
-        }
+        const content = panel.querySelector(".codex-usage-hud-overview-content");
+        const ranking = panel.querySelector("[data-overview-rank-mode]");
+        if (filterKey && content) backgroundUsageBodyScrollTops.set(filterKey, content.scrollTop);
+        if (ranking) backgroundUsageRankScrollTops.set(filterKey + ranking.dataset.overviewRankMode, ranking.scrollTop);
       }
 
       function restoreBackgroundUsageScrollPositions() {
@@ -8416,26 +8400,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const panel = body?.querySelector?.('[data-background-usage-root="true"]');
         if (!body || !panel) return;
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
-        const history = panel.querySelector(".codex-usage-hud-background-history");
-        const detail = panel.querySelector(".codex-usage-hud-background-detail");
-        const detailEventId = String(
-          detail?.dataset?.backgroundUsageDetailEventId || "",
-        );
-        const apply = () => {
-          body.scrollTop = Number(backgroundUsageBodyScrollTops.get(filterKey) || 0);
-          if (history) {
-            history.scrollTop = Number(
-              backgroundUsageHistoryScrollTops.get(filterKey) || 0,
-            );
-          }
-          if (detail) {
-            detail.scrollTop = Number(
-              backgroundUsageDetailScrollTops.get(detailEventId) || 0,
-            );
-          }
-        };
-        apply();
-        ctx.lifecycle.frame("background_usage", apply);
+        const content = panel.querySelector(".codex-usage-hud-overview-content");
+        const ranking = panel.querySelector("[data-overview-rank-mode]");
+        if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey) || 0;
+        if (ranking) ranking.scrollTop = backgroundUsageRankScrollTops.get(filterKey + ranking.dataset.overviewRankMode) || 0;
       }
 
       function clearBackgroundUsageRequestTimeout(kind) {
@@ -8505,7 +8473,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (!modal || modal.hidden || settingsActiveTab !== "backgroundUsage") return;
         const body = modal.querySelector(".codex-usage-hud-settings-body");
         if (!body) return;
-        const focusSelector = "[data-action], .codex-usage-hud-overview-day";
+        const focusSelector = "[data-action], [data-overview-rank-mode], .codex-usage-hud-overview-day";
         const focused = document.activeElement?.closest?.(focusSelector);
         const focusKey = (node) => JSON.stringify([node.dataset, node.getAttribute("aria-label")]);
         const key = focused && body.contains(focused) ? focusKey(focused) : "";
@@ -21662,8 +21630,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             gap: 10px;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
-            width: min(1060px, calc(100vw - 48px));
-            height: min(760px, calc(100vh - 48px));
+            box-sizing: border-box;
+            width: min(730px, calc(100vw - 48px));
+            height: min(480px, calc(100dvh - 48px));
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
+            padding-block: 5px;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs {
+            padding-block: 4px;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] .codex-usage-hud-settings-body {
             overflow: hidden;
@@ -21677,12 +21652,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             color: var(--codex-usage-hud-text, #e8eef7);
           }
           #${rootId} .codex-usage-hud-overview {
-            display: block;
-            height: auto;
-            min-height: 100%;
+            display: grid;
+            height: 100%;
+            grid-template-rows: auto minmax(0, 1fr);
           }
           #${rootId} .codex-usage-hud-overview-heading {
-            padding: 16px 20px 0;
+            padding: 10px 16px 5px;
           }
           #${rootId} .codex-usage-hud-overview-heading > div:first-child,
           #${rootId} .codex-usage-hud-overview-section-head,
@@ -21694,16 +21669,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             gap: 8px 12px;
           }
           #${rootId} .codex-usage-hud-overview :is(h2, h3) { margin: 0; }
-          #${rootId} .codex-usage-hud-overview h2 { font-size: 21px; }
-          #${rootId} .codex-usage-hud-overview-section-head h3 { font-size: 14px; }
+          #${rootId} .codex-usage-hud-overview h2 { font-size: 17px; }
+          #${rootId} .codex-usage-hud-overview-section-head h3 { font-size: 13px; }
           #${rootId} .codex-usage-hud-overview-controls {
             display: flex;
             flex-wrap: wrap;
             gap: 4px;
           }
           #${rootId} .codex-usage-hud-overview-controls button {
-            min-height: 27px;
-            padding: 3px 7px;
+            min-height: 23px;
+            padding: 2px 7px;
             border: 1px solid var(--codex-usage-hud-divider);
             border-radius: 5px;
             background: transparent;
@@ -21719,17 +21694,23 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             border-color: currentColor;
           }
           #${rootId} .codex-usage-hud-overview-total {
-            align-items: end;
-            padding: 14px 0 15px;
-            margin-bottom: 12px;
+            justify-content: flex-start;
+            align-items: baseline;
+            gap: 3px 12px;
+            padding: 6px 0 8px;
+            margin-bottom: 6px;
             border-bottom: 1px solid var(--codex-usage-hud-divider);
             color: var(--codex-usage-hud-muted);
             font-size: 12px;
           }
+          #${rootId} .codex-usage-hud-overview-estimate {
+            display: flex;
+            align-items: baseline;
+            gap: 6px;
+          }
           #${rootId} .codex-usage-hud-overview-total strong {
-            display: block;
             color: var(--codex-usage-hud-text);
-            font: 650 31px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            font: 650 25px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
           }
           #${rootId} .codex-usage-hud-overview-total b { color: var(--codex-usage-hud-text); }
           #${rootId} .codex-usage-hud-overview-coverage {
@@ -21742,42 +21723,45 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-overview-coverage[data-partial="true"] {
             color: var(--codex-usage-hud-warning);
           }
+          #${rootId} .codex-usage-hud-overview-content {
+            min-height: 0;
+            overflow: auto;
+            scrollbar-width: thin;
+            scrollbar-color: var(--codex-usage-hud-divider) var(--codex-usage-hud-surface);
+          }
           #${rootId} .codex-usage-hud-overview-session {
             display: grid;
-            grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-            gap: 20px;
-            padding: 14px 20px 20px;
+            gap: 8px;
+            padding: 3px 16px 10px;
           }
           #${rootId} .codex-usage-hud-overview-session > section { min-width: 0; }
-          #${rootId} .codex-usage-hud-overview-section-head { min-height: 28px; }
+          #${rootId} .codex-usage-hud-overview-section-head { min-height: 24px; }
           #${rootId} .codex-usage-hud-overview-section-head small,
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-detail-note {
             color: var(--codex-usage-hud-muted);
             font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-overview-chart {
+          #${rootId} .codex-usage-hud-overview-trend {
             display: grid;
-            grid-template-columns: max-content minmax(0, 1fr);
-            align-items: start;
-            gap: 7px;
-            margin: 14px 0 18px;
-            font: 11px/1.15 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            grid-template-columns: 86px minmax(0, 1fr);
+            align-items: center;
+            gap: 8px;
+            border-top: 1px solid var(--codex-usage-hud-divider);
+            padding-top: 6px;
           }
-          #${rootId} .codex-usage-hud-overview-axis {
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            align-items: end;
-            height: 156px;
-            color: var(--codex-usage-hud-muted);
+          #${rootId} .codex-usage-hud-overview-trend .codex-usage-hud-overview-section-head { display: block; }
+          #${rootId} .codex-usage-hud-overview-chart {
+            min-width: 0;
+            margin: 0 0 14px;
+            font: 10px/1.15 Consolas, "Cascadia Mono", ui-monospace, monospace;
           }
           #${rootId} .codex-usage-hud-overview-bars {
             display: grid;
             grid-auto-flow: column;
             grid-auto-columns: minmax(0, 1fr);
             grid-template-rows: minmax(0, 1fr);
-            height: 156px;
+            height: 38px;
             gap: 2px;
             border-block: 1px solid var(--codex-usage-hud-divider);
             background: repeating-linear-gradient(to top, transparent 0, transparent calc(33.333% - 1px), var(--codex-usage-hud-divider) calc(33.333% - 1px), var(--codex-usage-hud-divider) 33.333%);
@@ -21825,16 +21809,35 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-rank-row {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-columns: 26px minmax(0, 1fr) auto;
+            align-items: center;
             gap: 8px;
             width: 100%;
-            padding: 6px 0;
+            padding: 2px 5px 2px 0;
             text-align: left;
             border: 0;
             border-bottom: 1px solid var(--codex-usage-hud-divider);
             background: transparent;
           }
-          #${rootId} .codex-usage-hud-overview-rank-row { color: var(--codex-usage-hud-text); cursor: pointer; }
+          #${rootId} .codex-usage-hud-overview-rank-label { scrollbar-gutter: stable; overflow: hidden; }
+          #${rootId} .codex-usage-hud-overview-rank-scroll {
+            max-height: 120px;
+            overflow: auto;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: var(--codex-usage-hud-muted) var(--codex-usage-hud-surface);
+            overscroll-behavior: contain;
+          }
+          #${rootId} .codex-usage-hud-overview-rank-row {
+            box-sizing: border-box;
+            height: 24px;
+            color: var(--codex-usage-hud-text);
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-overview-rank-index {
+            font-size: 10px;
+            color: var(--codex-usage-hud-muted);
+          }
           #${rootId} .codex-usage-hud-overview-rank-row[aria-pressed="true"] { color: var(--codex-usage-hud-success); }
           #${rootId} .codex-usage-hud-overview-rank-row:hover { background: var(--codex-usage-hud-header-surface); }
           #${rootId} .codex-usage-hud-overview-rank-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -21907,10 +21910,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-overview-heading,
             #${rootId} .codex-usage-hud-overview-session,
             #${rootId} .codex-usage-hud-overview-list { padding-inline: 10px; }
-            #${rootId} .codex-usage-hud-overview-session {
-              grid-template-columns: minmax(0, 1fr);
-              gap: 30px;
-            }
+            #${rootId} .codex-usage-hud-overview-trend { grid-template-columns: 65px minmax(0, 1fr); }
             #${rootId} .codex-usage-hud-overview-list-row,
             #${rootId} .codex-usage-hud-overview-list-label { column-gap: 4px; }
           }
@@ -26991,15 +26991,18 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             }
             #${rootId} .codex-usage-hud-insights-ranking:last-child { border-bottom: 0; }
             #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
-              height: calc(100vh - 24px);
-            }
-            #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] .codex-usage-hud-settings-body {
-              overflow: auto;
+              width: min(730px, calc(100vw - 24px));
+              height: min(480px, calc(100dvh - 24px));
             }
             #${rootId} .codex-usage-hud-background {
               display: block;
               height: auto;
               min-height: 100%;
+            }
+            #${rootId} .codex-usage-hud-overview {
+              display: grid;
+              height: 100%;
+              min-height: 0;
             }
             #${rootId} .codex-usage-hud-background-metrics {
               grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -33154,8 +33157,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       if (action.dataset.action === "background-usage-session-select") {
         event.preventDefault();
         event.stopPropagation();
-        backgroundUsageState.selectedSessionId = String(action.dataset.usageSessionId || "").trim();
+        const sessionId = String(action.dataset.usageSessionId || "").trim();
+        backgroundUsageState.selectedSessionId = backgroundUsageState.selectedSessionId === sessionId ? "" : sessionId;
         syncBackgroundUsagePanel();
+        root.querySelector('[data-session-ranking-detail="true"]')?.scrollIntoView({ block: "nearest" });
         return;
       }
       if (action.dataset.action === "background-usage-open-workdir") {

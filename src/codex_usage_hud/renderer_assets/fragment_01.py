@@ -295,8 +295,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   let backgroundUsageQueryTimeoutId = 0;
   let backgroundUsageDetailTimeoutId = 0;
   const backgroundUsageBodyScrollTops = new Map();
-  const backgroundUsageHistoryScrollTops = new Map();
-  const backgroundUsageDetailScrollTops = new Map();
+  const backgroundUsageRankScrollTops = new Map();
   const backgroundUsageState = {
     range: "7d",
     scope: "sessions",

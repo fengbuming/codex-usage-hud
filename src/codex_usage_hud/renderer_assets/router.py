@@ -1027,8 +1027,10 @@ TEXT = r"""
       if (action.dataset.action === "background-usage-session-select") {
         event.preventDefault();
         event.stopPropagation();
-        backgroundUsageState.selectedSessionId = String(action.dataset.usageSessionId || "").trim();
+        const sessionId = String(action.dataset.usageSessionId || "").trim();
+        backgroundUsageState.selectedSessionId = backgroundUsageState.selectedSessionId === sessionId ? "" : sessionId;
         syncBackgroundUsagePanel();
+        root.querySelector('[data-session-ranking-detail="true"]')?.scrollIntoView({ block: "nearest" });
         return;
       }
       if (action.dataset.action === "background-usage-open-workdir") {

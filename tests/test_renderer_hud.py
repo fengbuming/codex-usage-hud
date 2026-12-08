@@ -1700,8 +1700,7 @@ assert.equal(pending.isNew, false);
         )
         self.assertRegex(
             script,
-            r'\.codex-usage-hud-settings-dialog\[data-active-tab="backgroundUsage"\] '
-            r'\.codex-usage-hud-settings-body \{\s+overflow: auto;',
+            r'\.codex-usage-hud-overview-rank-scroll \{\s+max-height: 120px;\s+overflow: auto;',
         )
 
         detail_start = script.index("async function loadBackgroundUsageDetail(eventId,")
@@ -1723,8 +1722,7 @@ assert.equal(pending.isNew, false);
         self.assertIn("clearBackgroundUsageRequestTimeout", script)
         self.assertIn("captureBackgroundUsageScrollPositions", script)
         self.assertIn("restoreBackgroundUsageScrollPositions", script)
-        self.assertIn("backgroundUsageHistoryScrollTops", script)
-        self.assertIn("backgroundUsageDetailScrollTops", script)
+        self.assertIn("backgroundUsageRankScrollTops", script)
         self.assertIn('detail?.classificationState !== "source_pending"', script)
         self.assertIn('const policyButton = detail?.classificationState', script)
         self.assertIn('已记录请求用量；当前日志缺少可确认具体后台功能的来源特征。', script)
@@ -1742,7 +1740,7 @@ assert.equal(pending.isNew, false);
         self.assertIn('backgroundUsageState.policyLoading = true', script)
         self.assertIn("后台任务控制能力当前不可用。", script)
         self.assertIn("policy && !disabled", script)
-        self.assertIn("backgroundUsageDetailLoaded", script)
+        self.assertIn("data-background-usage-detail-loaded", script)
         self.assertIn('data-action="background-usage-open-notification"', script)
         self.assertIn("backgroundUsageNotificationCount", script)
         self.assertIn("codex-usage-hud-background-unread-dot", script)

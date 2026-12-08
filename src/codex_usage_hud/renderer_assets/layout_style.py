@@ -2266,8 +2266,15 @@ TEXT = r"""
             gap: 10px;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
-            width: min(1060px, calc(100vw - 48px));
-            height: min(760px, calc(100vh - 48px));
+            box-sizing: border-box;
+            width: min(730px, calc(100vw - 48px));
+            height: min(480px, calc(100dvh - 48px));
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
+            padding-block: 5px;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs {
+            padding-block: 4px;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] .codex-usage-hud-settings-body {
             overflow: hidden;
@@ -2281,12 +2288,12 @@ TEXT = r"""
             color: var(--codex-usage-hud-text, #e8eef7);
           }
           #${rootId} .codex-usage-hud-overview {
-            display: block;
-            height: auto;
-            min-height: 100%;
+            display: grid;
+            height: 100%;
+            grid-template-rows: auto minmax(0, 1fr);
           }
           #${rootId} .codex-usage-hud-overview-heading {
-            padding: 16px 20px 0;
+            padding: 10px 16px 5px;
           }
           #${rootId} .codex-usage-hud-overview-heading > div:first-child,
           #${rootId} .codex-usage-hud-overview-section-head,
@@ -2298,16 +2305,16 @@ TEXT = r"""
             gap: 8px 12px;
           }
           #${rootId} .codex-usage-hud-overview :is(h2, h3) { margin: 0; }
-          #${rootId} .codex-usage-hud-overview h2 { font-size: 21px; }
-          #${rootId} .codex-usage-hud-overview-section-head h3 { font-size: 14px; }
+          #${rootId} .codex-usage-hud-overview h2 { font-size: 17px; }
+          #${rootId} .codex-usage-hud-overview-section-head h3 { font-size: 13px; }
           #${rootId} .codex-usage-hud-overview-controls {
             display: flex;
             flex-wrap: wrap;
             gap: 4px;
           }
           #${rootId} .codex-usage-hud-overview-controls button {
-            min-height: 27px;
-            padding: 3px 7px;
+            min-height: 23px;
+            padding: 2px 7px;
             border: 1px solid var(--codex-usage-hud-divider);
             border-radius: 5px;
             background: transparent;
@@ -2323,17 +2330,23 @@ TEXT = r"""
             border-color: currentColor;
           }
           #${rootId} .codex-usage-hud-overview-total {
-            align-items: end;
-            padding: 14px 0 15px;
-            margin-bottom: 12px;
+            justify-content: flex-start;
+            align-items: baseline;
+            gap: 3px 12px;
+            padding: 6px 0 8px;
+            margin-bottom: 6px;
             border-bottom: 1px solid var(--codex-usage-hud-divider);
             color: var(--codex-usage-hud-muted);
             font-size: 12px;
           }
+          #${rootId} .codex-usage-hud-overview-estimate {
+            display: flex;
+            align-items: baseline;
+            gap: 6px;
+          }
           #${rootId} .codex-usage-hud-overview-total strong {
-            display: block;
             color: var(--codex-usage-hud-text);
-            font: 650 31px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            font: 650 25px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
           }
           #${rootId} .codex-usage-hud-overview-total b { color: var(--codex-usage-hud-text); }
           #${rootId} .codex-usage-hud-overview-coverage {
@@ -2346,42 +2359,45 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-overview-coverage[data-partial="true"] {
             color: var(--codex-usage-hud-warning);
           }
+          #${rootId} .codex-usage-hud-overview-content {
+            min-height: 0;
+            overflow: auto;
+            scrollbar-width: thin;
+            scrollbar-color: var(--codex-usage-hud-divider) var(--codex-usage-hud-surface);
+          }
           #${rootId} .codex-usage-hud-overview-session {
             display: grid;
-            grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-            gap: 20px;
-            padding: 14px 20px 20px;
+            gap: 8px;
+            padding: 3px 16px 10px;
           }
           #${rootId} .codex-usage-hud-overview-session > section { min-width: 0; }
-          #${rootId} .codex-usage-hud-overview-section-head { min-height: 28px; }
+          #${rootId} .codex-usage-hud-overview-section-head { min-height: 24px; }
           #${rootId} .codex-usage-hud-overview-section-head small,
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-detail-note {
             color: var(--codex-usage-hud-muted);
             font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-overview-chart {
+          #${rootId} .codex-usage-hud-overview-trend {
             display: grid;
-            grid-template-columns: max-content minmax(0, 1fr);
-            align-items: start;
-            gap: 7px;
-            margin: 14px 0 18px;
-            font: 11px/1.15 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            grid-template-columns: 86px minmax(0, 1fr);
+            align-items: center;
+            gap: 8px;
+            border-top: 1px solid var(--codex-usage-hud-divider);
+            padding-top: 6px;
           }
-          #${rootId} .codex-usage-hud-overview-axis {
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            align-items: end;
-            height: 156px;
-            color: var(--codex-usage-hud-muted);
+          #${rootId} .codex-usage-hud-overview-trend .codex-usage-hud-overview-section-head { display: block; }
+          #${rootId} .codex-usage-hud-overview-chart {
+            min-width: 0;
+            margin: 0 0 14px;
+            font: 10px/1.15 Consolas, "Cascadia Mono", ui-monospace, monospace;
           }
           #${rootId} .codex-usage-hud-overview-bars {
             display: grid;
             grid-auto-flow: column;
             grid-auto-columns: minmax(0, 1fr);
             grid-template-rows: minmax(0, 1fr);
-            height: 156px;
+            height: 38px;
             gap: 2px;
             border-block: 1px solid var(--codex-usage-hud-divider);
             background: repeating-linear-gradient(to top, transparent 0, transparent calc(33.333% - 1px), var(--codex-usage-hud-divider) calc(33.333% - 1px), var(--codex-usage-hud-divider) 33.333%);
@@ -2429,16 +2445,35 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-rank-row {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-columns: 26px minmax(0, 1fr) auto;
+            align-items: center;
             gap: 8px;
             width: 100%;
-            padding: 6px 0;
+            padding: 2px 5px 2px 0;
             text-align: left;
             border: 0;
             border-bottom: 1px solid var(--codex-usage-hud-divider);
             background: transparent;
           }
-          #${rootId} .codex-usage-hud-overview-rank-row { color: var(--codex-usage-hud-text); cursor: pointer; }
+          #${rootId} .codex-usage-hud-overview-rank-label { scrollbar-gutter: stable; overflow: hidden; }
+          #${rootId} .codex-usage-hud-overview-rank-scroll {
+            max-height: 120px;
+            overflow: auto;
+            scrollbar-gutter: stable;
+            scrollbar-width: thin;
+            scrollbar-color: var(--codex-usage-hud-muted) var(--codex-usage-hud-surface);
+            overscroll-behavior: contain;
+          }
+          #${rootId} .codex-usage-hud-overview-rank-row {
+            box-sizing: border-box;
+            height: 24px;
+            color: var(--codex-usage-hud-text);
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-overview-rank-index {
+            font-size: 10px;
+            color: var(--codex-usage-hud-muted);
+          }
           #${rootId} .codex-usage-hud-overview-rank-row[aria-pressed="true"] { color: var(--codex-usage-hud-success); }
           #${rootId} .codex-usage-hud-overview-rank-row:hover { background: var(--codex-usage-hud-header-surface); }
           #${rootId} .codex-usage-hud-overview-rank-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2511,10 +2546,7 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-overview-heading,
             #${rootId} .codex-usage-hud-overview-session,
             #${rootId} .codex-usage-hud-overview-list { padding-inline: 10px; }
-            #${rootId} .codex-usage-hud-overview-session {
-              grid-template-columns: minmax(0, 1fr);
-              gap: 30px;
-            }
+            #${rootId} .codex-usage-hud-overview-trend { grid-template-columns: 65px minmax(0, 1fr); }
             #${rootId} .codex-usage-hud-overview-list-row,
             #${rootId} .codex-usage-hud-overview-list-label { column-gap: 4px; }
           }
@@ -7595,15 +7627,18 @@ TEXT = r"""
             }
             #${rootId} .codex-usage-hud-insights-ranking:last-child { border-bottom: 0; }
             #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
-              height: calc(100vh - 24px);
-            }
-            #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] .codex-usage-hud-settings-body {
-              overflow: auto;
+              width: min(730px, calc(100vw - 24px));
+              height: min(480px, calc(100dvh - 24px));
             }
             #${rootId} .codex-usage-hud-background {
               display: block;
               height: auto;
               min-height: 100%;
+            }
+            #${rootId} .codex-usage-hud-overview {
+              display: grid;
+              height: 100%;
+              min-height: 0;
             }
             #${rootId} .codex-usage-hud-background-metrics {
               grid-template-columns: repeat(2, minmax(0, 1fr));
