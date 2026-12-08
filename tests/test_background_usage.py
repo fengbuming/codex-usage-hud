@@ -784,6 +784,82 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertTrue(store.confirm(BACKGROUND_ID, now=now))
             self.assertEqual(store.notification_index(now=now), {})
 
+    def test_query_totals_use_matching_requests_and_keep_pending_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = BackgroundUsageStore(Path(temp_dir) / "audit.sqlite3")
+            now = datetime(2030, 1, 2, 12).astimezone()
+            midnight = int(now.replace(hour=0).timestamp())
+            with closing(store._connect()) as connection, connection:
+                connection.executemany(
+                    """INSERT INTO background_events(event_id, thread_id, classification_state,
+                       first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)""",
+                    [
+                        (BACKGROUND_ID, BACKGROUND_ID, "background", midnight - 1, midnight + 3),
+                        (UNKNOWN_ID, UNKNOWN_ID, "source_pending", midnight + 1, midnight + 1),
+                    ],
+                )
+                connection.executemany(
+                    """INSERT INTO background_requests(
+                        request_id, event_id, source_log_id, occurred_at, model,
+                        total_tokens, estimated_input_tokens, estimated_cached_tokens,
+                        estimated_output_tokens, estimated_cost_usd
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?)""",
+                    [
+                        ("a", BACKGROUND_ID, 1, midnight - 1, "gpt-test", 200, 0.10),
+                        ("b", BACKGROUND_ID, 2, midnight + 1, "gpt-test", 300, 0.20),
+                        ("c", BACKGROUND_ID, 3, midnight + 2, "other", 400, 0.30),
+                        ("d", BACKGROUND_ID, 4, midnight + 3, "gpt-test", 250, None),
+                        ("e", UNKNOWN_ID, 5, midnight + 1, "gpt-test", 500, None),
+                    ],
+                )
+
+            known = store.query(scope="background", model="gpt-test", now=now)
+            self.assertEqual(known["summary"]["eventCount"], 1)
+            self.assertEqual(known["summary"]["requestCount"], 2)
+            self.assertEqual(known["summary"]["pricedRequestCount"], 1)
+            self.assertEqual(known["summary"]["totalTokens"], 550)
+            self.assertEqual(known["summary"]["estimatedCostUsd"], 0.20)
+            self.assertFalse(known["summary"]["costComplete"])
+            self.assertEqual(known["events"][0]["requestCount"], 2)
+            self.assertEqual(known["events"][0]["models"], ["gpt-test"])
+            self.assertEqual(known["featureGroups"][0]["totalTokens"], 550)
+            self.assertEqual(len(store.detail(BACKGROUND_ID)["requests"]), 4)
+            pending = store.query(scope="source_pending", now=now)
+            self.assertEqual(pending["summary"]["totalTokens"], 500)
+            self.assertIsNone(pending["summary"]["estimatedCostUsd"])
+            self.assertEqual(pending["events"][0]["eventId"], UNKNOWN_ID)
+            self.assertEqual(pending["featureGroups"], [])
+
+    def test_background_feature_groups_include_records_beyond_list_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = BackgroundUsageStore(Path(temp_dir) / "audit.sqlite3")
+            with closing(store._connect()) as connection, connection:
+                connection.executemany(
+                    """INSERT INTO background_events(event_id, thread_id, classification_state,
+                           feature_key, first_seen_at, last_seen_at) VALUES (?, ?, 'background', ?, 1, 2)""",
+                    [(event, event, "title_description") for event in (BACKGROUND_ID, UNKNOWN_ID)],
+                )
+                connection.executemany(
+                    """INSERT INTO background_requests(
+                        request_id, event_id, source_log_id, occurred_at, model,
+                        total_tokens, estimated_input_tokens, estimated_cached_tokens,
+                        estimated_output_tokens, estimated_cost_usd
+                    ) VALUES (?, ?, ?, 2, ?, ?, 0, 0, 0, ?)""",
+                    [
+                        ("a", BACKGROUND_ID, 1, "first", 100, 0.25),
+                        ("b", UNKNOWN_ID, 2, "second", 200, None),
+                    ],
+                )
+            result = store.query(range_key="all", scope="background", limit=1)
+            self.assertEqual(len(result["events"]), 1)
+            group, = result["featureGroups"]
+            self.assertEqual(group["featureKey"], "title_description")
+            self.assertEqual(group["eventCount"], 2)
+            self.assertEqual(group["totalTokens"], 300)
+            self.assertEqual(group["estimatedCostUsd"], 0.25)
+            self.assertEqual(group["pricedRequestCount"], 1)
+            self.assertEqual(group["models"], ["first", "second"])
+
     def test_proxy_title_association_uses_unique_nearby_desktop_thread(self) -> None:
         def thread_id(timestamp_ms: int, suffix: int) -> str:
             stamp = f"{timestamp_ms:012x}"
@@ -1606,8 +1682,10 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             scanner.scan()
             payload = store.query(range_key="all")
             self.assertFalse(payload["summary"]["costComplete"])
-            self.assertIsNone(payload["summary"]["estimatedCostUsd"])
-            self.assertIsNone(payload["events"][0]["estimatedCostUsd"])
+            self.assertEqual(payload["summary"]["pricedRequestCount"], 1)
+            self.assertEqual(payload["events"][0]["pricedRequestCount"], 1)
+            self.assertIsNotNone(payload["summary"]["estimatedCostUsd"])
+            self.assertEqual(payload["events"][0]["estimatedCostUsd"], payload["summary"]["estimatedCostUsd"])
             requests = store.detail(BACKGROUND_ID)["requests"]
             self.assertEqual(requests[0]["priceStatus"], "unavailable")
             self.assertEqual(requests[0]["priceSnapshot"]["status"], "unavailable")

@@ -59,6 +59,29 @@ def test_usage_cache_reports_warm_only_after_matching_window_scan(
     assert not cache.is_warm_for(sessions, day + timedelta(days=1), week)
 
 
+def test_overview_daily_trend_and_totals_follow_local_calendar_days(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    logfile = sessions / "rollout-2026-10-15T09-00-00-test.jsonl"
+    _append_record(logfile, _token_count("2026-10-15T23:00:00Z", 1000))
+    _append_record(logfile, _token_count("2026-10-16T01:00:00Z", 3000))
+    cache = UsageSummaryCache(JsonlSessionParser())
+    day = datetime(2026, 10, 15, 10, tzinfo=timezone.utc)
+    week = day - timedelta(days=4)
+    calendar_week = datetime(2026, 10, 10, tzinfo=timezone.utc)
+    day_total, _ = cache.summarize(sessions, day, week)
+    insights = cache.insights(sessions, day, week, rolling_week_start=calendar_week)
+
+    assert day_total.tokens == 3000
+    assert insights["today"]["totals"]["tokens"] == 2000
+    assert insights["week"]["totals"]["tokens"] == 3000
+    assert insights["month"]["totals"]["tokens"] == 3000
+    assert len(insights["dailyTrend"]) == 30
+    assert [row["date"] for row in insights["dailyTrend"][-2:]] == ["2026-10-15", "2026-10-16"]
+    assert [row["costCoverage"]["totalEventCount"] for row in insights["dailyTrend"][-2:]] == [1, 1]
+    assert insights["dailyTrend"][-1]["costUsd"] == insights["today"]["totals"]["costUsd"]
+
+
 def test_weekly_observed_models_keep_providers_and_survive_cache_restart(tmp_path: Path) -> None:
     sessions = tmp_path / "sessions"
     sessions.mkdir()

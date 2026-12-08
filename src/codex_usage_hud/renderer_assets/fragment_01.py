@@ -298,7 +298,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   const backgroundUsageHistoryScrollTops = new Map();
   const backgroundUsageDetailScrollTops = new Map();
   const backgroundUsageState = {
-    range: "today",
+    range: "7d",
+    scope: "sessions",
+    rankBy: "cost",
     feature: "",
     model: "",
     selectedEventId: "",

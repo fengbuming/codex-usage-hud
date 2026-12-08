@@ -153,12 +153,12 @@ TEXT = r"""
         usageInsightsState.error = "";
         const submitted = submitSettingsCommand(
           { action: "usageInsightsRefresh", requestId },
-          "正在刷新会话排行...",
-          { preserveOverlay: true },
+          "正在刷新会话用量...",
+          { preserveOverlay: true, quiet: true },
         );
         if (!submitted) {
           usageInsightsState.refreshRequestId = "";
-          usageInsightsState.error = "无法提交会话排行刷新请求。";
+          usageInsightsState.error = "无法提交会话用量刷新请求。";
         }
         return submitted;
       }
@@ -179,10 +179,7 @@ TEXT = r"""
           refreshStoragePanelIfVisible();
           return;
         }
-        if (
-          settingsActiveTab === "backgroundUsage"
-          && backgroundUsageSessionRankingMode()
-        ) {
+        if (settingsActiveTab === "backgroundUsage") {
           syncBackgroundUsagePanel();
         }
       }

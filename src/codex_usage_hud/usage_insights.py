@@ -50,6 +50,7 @@ _LOGGER = logging.getLogger("codex_usage_hud.usage_insights")
 def _background_summary(context: object, range_key: str) -> dict[str, object]:
     runtime = getattr(context, "background_usage_runtime", None)
     query = getattr(runtime, "query", None)
+    summary_query = getattr(runtime, "usage_summary", None)
     unavailable = {
         "available": False,
         "requestCount": 0,
@@ -58,10 +59,13 @@ def _background_summary(context: object, range_key: str) -> dict[str, object]:
         "costComplete": False,
         "pendingCount": 0,
     }
-    if not callable(query):
+    if not callable(summary_query) and not callable(query):
         return unavailable
     try:
-        raw = query(range_key=range_key, feature="", model="", event_id="")
+        raw = (
+            summary_query(range_key) if callable(summary_query)
+            else query(range_key=range_key, feature="", model="", event_id="")
+        )
         summary = raw.get("summary") if isinstance(raw, Mapping) else None
         values = dict(summary) if isinstance(summary, Mapping) else {}
         pending_count = 0
@@ -76,6 +80,8 @@ def _background_summary(context: object, range_key: str) -> dict[str, object]:
             "estimatedCostUsd": values.get("estimatedCostUsd"),
             "costComplete": bool(values.get("costComplete", False)),
             "pendingCount": max(0, int(pending_count)),
+            "backgroundEventCount": int(values.get("backgroundEventCount") or 0),
+            "sourcePendingEventCount": int(values.get("sourcePendingEventCount") or 0),
             "range": range_key,
             "separateFromSessionTotals": True,
         }
@@ -426,6 +432,7 @@ class UsageInsightsProjector:
         window: str,
         start_at: datetime,
         limit: int,
+        last_day: str = "",
     ) -> dict[str, object]:
         total = _UsageInsightAggregate()
         provider_totals: dict[str, _UsageInsightAggregate] = {}
@@ -458,20 +465,16 @@ class UsageInsightsProjector:
             return current.session_id, current
 
         for entry in entries:
-            if window == "day":
+            if window.startswith("rolling_") and (entry.daily_usage or window == "rolling_week"):
+                (
+                    summary, models, priced_event_count, total_event_count, latest_event_at,
+                ) = self._rolling_window_values(entry, start_at, last_day=last_day)
+            elif window in {"day", "rolling_day"}:
                 summary = entry.summary_day
                 models = entry.models_day
                 priced_event_count = entry.day_priced_event_count
                 total_event_count = entry.day_total_event_count
                 latest_event_at = entry.day_latest_event_at
-            elif window == "rolling_week":
-                (
-                    summary,
-                    models,
-                    priced_event_count,
-                    total_event_count,
-                    latest_event_at,
-                ) = self._rolling_window_values(entry, start_at)
             elif window == "week":
                 summary = entry.summary_week
                 models = entry.models_week
@@ -652,6 +655,8 @@ class UsageInsightsProjector:
         self,
         entry: _UsageCacheEntry,
         start_at: datetime,
+        *,
+        last_day: str = "",
     ) -> tuple[
         UsageSummary,
         dict[str, _UsageInsightAggregate],
@@ -667,7 +672,7 @@ class UsageInsightsProjector:
         latest_event_at: datetime | None = None
         start_date = start_at.date().isoformat()
         for date_key, contribution in entry.daily_usage.items():
-            if date_key < start_date:
+            if date_key < start_date or (last_day and date_key > last_day):
                 continue
             _merge_usage(summary, contribution.summary)
             priced_event_count += contribution.priced_event_count
@@ -687,6 +692,31 @@ class UsageInsightsProjector:
                     latest_event_at=model_aggregate.latest_event_at,
                 )
         return summary, models, priced_event_count, total_event_count, latest_event_at
+
+    def _daily_trend(
+        self, entries: Sequence[_UsageCacheEntry], today: datetime
+    ) -> list[dict[str, object]]:
+        dates = [(today.date() - timedelta(days=offset)).isoformat()
+                 for offset in range(29, -1, -1)]
+        buckets = {date: _UsageInsightAggregate() for date in dates}
+        for entry in entries:
+            for date, contribution in entry.daily_usage.items():
+                bucket = buckets.get(date)
+                if bucket is not None:
+                    self._merge_insight_aggregate(
+                        bucket, contribution.summary,
+                        priced_event_count=contribution.priced_event_count,
+                        total_event_count=contribution.total_event_count,
+                        latest_event_at=contribution.latest_event_at,
+                    )
+        trend = []
+        for date, bucket in buckets.items():
+            totals = self._insight_aggregate_payload(bucket)
+            trend.append({
+                "date": date, "costUsd": totals["costUsd"],
+                "costCoverage": totals["costCoverage"],
+            })
+        return trend
 
     def insights(
         self,
@@ -735,6 +765,11 @@ class UsageInsightsProjector:
         entries.extend(deleted_entries)
         row_limit = max(1, min(100, int(limit)))
         insights_week_start = rolling_week_start or week_start
+        local_today = (rolling_week_start + timedelta(days=6) if rolling_week_start
+                       else day_start.replace(hour=0, minute=0, second=0, microsecond=0))
+        last_day = local_today.date().isoformat()
+        calendar_month_start = local_today - timedelta(days=29)
+        daily_trend = self._daily_trend(entries, local_today) if ready else []
         return {
             "ready": ready,
             "revision": int(self._state._insights_revision),
@@ -746,22 +781,26 @@ class UsageInsightsProjector:
             "providerScope": sorted(providers) if providers is not None else None,
             "today": self._window_insights(
                 entries,
-                window="day",
-                start_at=day_start,
+                window="rolling_day",
+                start_at=local_today,
                 limit=row_limit,
+                last_day=last_day,
             ),
             "week": self._window_insights(
                 entries,
                 window=("rolling_week" if rolling_week_start is not None else "week"),
                 start_at=insights_week_start,
                 limit=row_limit,
+                last_day=last_day if rolling_week_start else "",
             ),
             "month": self._window_insights(
                 entries,
-                window="month",
-                start_at=month_start,
+                window="rolling_month",
+                start_at=calendar_month_start,
                 limit=row_limit,
+                last_day=last_day,
             ),
+            "dailyTrend": daily_trend,
         }
 
 

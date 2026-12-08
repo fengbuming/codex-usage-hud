@@ -547,22 +547,6 @@ TEXT = r"""
         renderSettingsModal("storage");
         return;
       }
-      const filter = event.target?.closest?.("[data-background-usage-filter]");
-      if (!filter || !root.contains(filter)) return;
-      const key = String(filter.dataset.backgroundUsageFilter || "");
-      if (key === "feature") backgroundUsageState.feature = String(filter.value || "");
-      if (key === "model") backgroundUsageState.model = String(filter.value || "");
-      if (backgroundUsageSessionRankingMode()) {
-        backgroundUsageState.model = "";
-        if (backgroundUsageState.range === "all") {
-          backgroundUsageState.range = "7d";
-        }
-      }
-      backgroundUsageState.selectedEventId = "";
-      backgroundUsageState.selectedSessionId = "";
-      backgroundUsageState.detail = null;
-      backgroundUsageState.error = "";
-      void loadBackgroundUsage();
     });
     rootScope.listen(root, "keydown", (event) => {
       if (event.key === "Escape") {
@@ -992,6 +976,41 @@ TEXT = r"""
         renderSettingsModal("storage");
         return;
       }
+      if (action.dataset.action === "background-usage-scope") {
+        event.preventDefault();
+        event.stopPropagation();
+        const scope = String(action.dataset.usageScope || "");
+        if (!["sessions", "background", "source_pending"].includes(scope)
+          || scope === backgroundUsageState.scope) return;
+        backgroundUsageState.scope = scope;
+        if (scope === "sessions" && backgroundUsageState.range === "all") backgroundUsageState.range = "30d";
+        backgroundUsageState.feature = "";
+        backgroundUsageState.model = "";
+        backgroundUsageState.selectedEventId = "";
+        backgroundUsageState.selectedSessionId = "";
+        backgroundUsageState.detail = null;
+        backgroundUsageState.error = "";
+        syncBackgroundUsagePanel();
+        void loadBackgroundUsage();
+        return;
+      }
+      if (action.dataset.action === "background-usage-sort") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageState.rankBy = action.dataset.usageSort === "usage" ? "usage" : "cost";
+        backgroundUsageState.selectedSessionId = "";
+        syncBackgroundUsagePanel();
+        return;
+      }
+      if (action.dataset.action === "background-usage-feature") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageState.feature = action.dataset.usageFeature || "";
+        backgroundUsageState.selectedEventId = "";
+        backgroundUsageState.detail = null;
+        void loadBackgroundUsage();
+        return;
+      }
       if (action.dataset.action === "background-usage-range") {
         event.preventDefault();
         event.stopPropagation();
@@ -1001,6 +1020,7 @@ TEXT = r"""
         backgroundUsageState.selectedEventId = "";
         backgroundUsageState.selectedSessionId = "";
         backgroundUsageState.detail = null;
+        syncBackgroundUsagePanel();
         void loadBackgroundUsage();
         return;
       }
@@ -1028,6 +1048,11 @@ TEXT = r"""
         event.stopPropagation();
         const eventId = String(action.dataset.eventId || "").trim();
         if (!eventId) return;
+        if (backgroundUsageState.selectedEventId === eventId) {
+          backgroundUsageDomain.collapseBackgroundUsageDetail();
+          syncBackgroundUsagePanel();
+          return;
+        }
         backgroundUsageState.selectedEventId = eventId;
         backgroundUsageState.detail = null;
         backgroundUsageState.promptExpanded = false;

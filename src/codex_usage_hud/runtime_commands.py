@@ -630,6 +630,7 @@ def _query_with_preview(
     feature: str,
     model: str,
     event_id: str,
+    scope: str = "",
 ) -> dict[str, object]:
     query = getattr(runtime, "query", None)
     if not callable(query):
@@ -639,6 +640,7 @@ def _query_with_preview(
         feature=feature,
         model=model,
         event_id=event_id,
+        **({"scope": scope} if scope else {}),
     )
     if not isinstance(raw_payload, Mapping):
         raise RuntimeError("后台用量查询返回了无效数据。")
@@ -646,7 +648,7 @@ def _query_with_preview(
     selected_event_id = str(payload.get("selectedEventId") or "").strip()
     selected_detail: dict[str, object] | None = None
     detail = getattr(runtime, "detail", None)
-    if selected_event_id and callable(detail):
+    if selected_event_id and (event_id or not scope) and callable(detail):
         try:
             raw_detail = detail(selected_event_id)
         except Exception as exc:
@@ -729,6 +731,7 @@ def handle_background_command(
                 feature=str(filters.get("feature") or ""),
                 model=str(filters.get("model") or ""),
                 event_id=str(filters.get("eventId") or ""),
+                scope=str(filters.get("scope") or ""),
             )
             return runtime_settings.background_usage_response_status(
                 "query", request_id, payload=payload

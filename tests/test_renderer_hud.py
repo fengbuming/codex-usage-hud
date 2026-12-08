@@ -1617,11 +1617,12 @@ assert.equal(pending.isNew, false);
 
         self.assertIn('data-tab="backgroundUsage"', script)
         self.assertIn('>用量总览</button>', script)
-        self.assertIn('"Top10会话用量"', script)
-        self.assertIn('"Top10会话金额"', script)
-        self.assertIn('全部来源与功能', script)
-        self.assertIn('label="后台分类"', script)
-        self.assertIn('label="用户会话排行"', script)
+        self.assertIn('["sessions", "会话", null]', script)
+        self.assertIn('["background", "已识别后台",', script)
+        self.assertIn('["source_pending", "来源待确认",', script)
+        self.assertIn('data-action="background-usage-sort"', script)
+        self.assertIn('aria-label="每日会话估算费用"', script)
+        self.assertNotIn('全部来源与功能', script)
         self.assertIn("function backgroundUsageSessionRankingMode", script)
         self.assertIn("function backgroundUsageSessionRankingPanelHtml", script)
         self.assertIn("function backgroundUsageSessionRankingDetailHtml", script)
@@ -1634,7 +1635,7 @@ assert.equal(pending.isNew, false);
             script,
         )
         self.assertIn("codex-usage-hud-background-workdir-link", script)
-        self.assertIn("codex-usage-hud-background-event-row", script)
+        self.assertIn("codex-usage-hud-overview-list-row", script)
         self.assertIn("function backgroundUsageWorkdirAssociationText", script)
         self.assertIn("记录时运行目录", script)
         self.assertIn("当前目录不可用", script)
@@ -1648,7 +1649,7 @@ assert.equal(pending.isNew, false);
             'const workdirButton = event.target?.closest?.(\'[data-action="usage-insights-open-workdir"]\');',
             script,
         )
-        self.assertIn('sessionAction: "background-usage-session-select"', script)
+        self.assertIn('data-action="background-usage-session-select"', script)
         self.assertIn('data-session-ranking-detail="true"', script)
         self.assertIn('"background-usage-session-select"', script)
         self.assertIn('data-usage-session-id="${escapeHtml(sessionId)}"', script)
@@ -1663,11 +1664,6 @@ assert.equal(pending.isNew, false);
         self.assertIn("usageInsightsRankingRowsHtml", script)
         self.assertIn('class="codex-usage-hud-session-ranking-row"', script)
         self.assertIn('codex-usage-hud-session-ranking-select', script)
-        self.assertIn(
-            'codex-usage-hud-background-event-list '
-            'codex-usage-hud-session-ranking-list',
-            script,
-        )
         self.assertIn(
             'const workdir = String(item?.workdirName || "").trim();',
             script,
@@ -1692,24 +1688,11 @@ assert.equal(pending.isNew, false);
             ".codex-usage-hud-background-event-totals > *",
             script,
         )
-        self.assertIn('data-background-usage-filter="feature"', script)
-        self.assertIn('data-background-usage-filter="model"', script)
+        self.assertIn('data-action="background-usage-feature"', script)
+        self.assertIn('codex-usage-hud-overview-inline-detail', script)
         self.assertIn('data-action="background-usage-range"', script)
-        self.assertIn(
-            'if (backgroundUsageState.range === "all") {\n'
-            '          backgroundUsageState.range = "7d";',
-            script,
-        )
-        self.assertIn("HUD 估算", script)
-        self.assertIn("本机日志值", script)
-        self.assertIn(
-            "backgroundUsageFormatCost(summary.estimatedCostUsd)",
-            script,
-        )
-        self.assertNotIn(
-            "backgroundUsageFormatCost(summary.estimatedCostUsd || 0)",
-            script,
-        )
+        self.assertIn("费用为 HUD 本机估算 · 按本地日期统计", script)
+        self.assertIn('summary.pricedRequestCount', script)
         self.assertIn(
             '.codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] '
             ".codex-usage-hud-settings-body {",
@@ -1799,14 +1782,7 @@ assert.equal(pending.isNew, false);
         self.assertNotIn('label: "待处理"', script)
         self.assertNotIn('label: "已处理"', script)
         self.assertNotIn("function backgroundUsageStatusMeta", script)
-        self.assertIn(
-            "const eventTime = backgroundUsageTime(event?.lastSeenAt, { compact: true });",
-            script,
-        )
-        self.assertIn(
-            '<span class="codex-usage-hud-background-event-meta">${escapeHtml(modelText)}</span>',
-            script,
-        )
+        self.assertIn('const eventTime = backgroundUsageTime(event?.lastSeenAt, { compact: true });', script)
         self.assertIn(
             "const detailTime = backgroundUsageTime(detail.lastSeenAt, { compact: true });",
             script,

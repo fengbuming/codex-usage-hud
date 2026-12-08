@@ -267,6 +267,9 @@ class SettingsBridgeServer:
                     "model": str(query.get("model", [""])[0]),
                     "event_id": str(query.get("eventId", [""])[0]),
                 }
+                scope = str(query.get("scope", [""])[0])
+                if scope:
+                    filters["scope"] = scope
                 try:
                     payload = background_usage_query_callback(filters)
                 except Exception as exc:

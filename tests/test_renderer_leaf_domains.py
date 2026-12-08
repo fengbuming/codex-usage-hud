@@ -459,6 +459,7 @@ const backgroundUsageHistoryScrollTops = new Map();
 const backgroundUsageDetailScrollTops = new Map();
 const backgroundUsageState = {{
   range: "7d",
+  scope: "source_pending",
   feature: "",
   model: "",
   selectedEventId: "",
@@ -469,7 +470,7 @@ const backgroundUsageState = {{
   detailLoading: false,
   error: "",
   loadedRevision: 7,
-  loadedFilterKey: JSON.stringify(["today", "", ""]),
+  loadedFilterKey: JSON.stringify(["7d", "background", "", ""]),
   promptExpanded: false,
   queryRequestId: "",
   queryFilterKey: "",
@@ -499,11 +500,12 @@ const domain = createBackgroundUsageDomain(ctx, shared);
   assert.equal(backgroundUsageState.loading, true);
   assert.equal(
     backgroundUsageState.queryFilterKey,
-    JSON.stringify(["7d", "", ""]),
+    JSON.stringify(["7d", "source_pending", "", ""]),
   );
   assert.equal(sent[0].action, "backgroundUsageQuery");
   assert.deepEqual(sent[0].filters, {{
     range: "7d",
+    scope: "source_pending",
     feature: "",
     model: "",
     eventId: "",

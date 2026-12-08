@@ -3842,7 +3842,7 @@ _TEXT_PREFIX = r"""
           : activeTab === "storage"
             ? "扫描和永久删除仅在用户明确操作时执行。"
             : activeTab === "backgroundUsage"
-            ? "Tokens 来自本机日志；费用均为 HUD 估算。"
+            ? "费用为 HUD 本机估算 · 按本地日期统计"
             : (bridge ? "设置将保存到本地配置文件" : "设置桥接未连接，无法保存本地配置文件");
         modal.innerHTML = `
           <div class="codex-usage-hud-settings-dialog" data-active-tab="${escapeHtml(activeTab)}" role="dialog" aria-modal="true" aria-label="codex-usage-hud 设置">
@@ -3902,7 +3902,8 @@ _TEXT_PREFIX = r"""
             void loadBackgroundUsage();
           } else {
             const revision = Math.max(0, Number(currentPayload()?.backgroundUsageRevision || 0));
-            if (!backgroundUsageState.data || backgroundUsageState.loadedRevision !== revision) {
+            if (!backgroundUsageState.data || backgroundUsageState.loadedRevision !== revision
+                || backgroundUsageState.loadedFilterKey !== backgroundUsageFilterKey()) {
               void loadBackgroundUsage({ force: true });
             } else if (backgroundUsageState.selectedEventId && !backgroundUsageState.detail) {
               // Keep default markViewed=false here: explicit list click and the open
@@ -5839,7 +5840,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         // 后台的 settings_command_status 每轮渲染后会清空，若这里无条件写空串，
         // 会把当轮刚展示的错误信息在下一轮刷新时立刻刷掉（一闪而过）。
         const fallbackText = String(state?.message || state?.title || "").trim();
-        if (!settingsRestartPending && fallbackText && !settingsStatusErrorSticky) {
+        if (settingsActiveTab !== "backgroundUsage" && !settingsRestartPending && fallbackText && !settingsStatusErrorSticky) {
           setSettingsStatus(state.message || state.title || "", state.error ? "error" : "");
         }
         if (settingsRestartPending) {

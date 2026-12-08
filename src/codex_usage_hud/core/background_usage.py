@@ -658,6 +658,8 @@ class BackgroundUsageStore:
                     ON background_requests(event_id, source_log_id);
                 CREATE INDEX IF NOT EXISTS idx_background_requests_model
                     ON background_requests(model, occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_background_requests_occurred
+                    ON background_requests(occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_background_source_evidence_feature
                     ON background_source_evidence(feature_key, observed_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_background_recalculations_time
@@ -1035,6 +1037,7 @@ class BackgroundUsageStore:
         feature: str = "",
         model: str = "",
         event_id: str = "",
+        scope: str = "",
         now: datetime | None = None,
         limit: int = 200,
     ) -> dict[str, object]:
@@ -1043,52 +1046,73 @@ class BackgroundUsageStore:
         feature_key = str(feature or "").strip()
         model_name = str(model or "").strip()
         requested_event_id = valid_background_event_id(event_id)
-        clauses = [
-            "e.classification_state IN ('background', 'source_pending')",
-            "e.last_seen_at>=?",
-        ]
+        clauses = ["e.classification_state IN ('background', 'source_pending')", "r.occurred_at>=?"]
         params: list[object] = [range_start]
+        if scope in {"background", "source_pending"}:
+            clauses.append("e.classification_state=?")
+            params.append(scope)
         if feature_key:
             clauses.append("e.feature_key=?")
             params.append(feature_key)
         if model_name:
-            clauses.append(
-                "EXISTS(SELECT 1 FROM background_requests rf "
-                "WHERE rf.event_id=e.event_id AND rf.model=?)"
-            )
+            clauses.append("r.model=?")
             params.append(model_name)
         where_sql = " AND ".join(clauses)
+        filtered = f"""
+            WITH scoped AS (
+                SELECT e.event_id, e.classification_state, e.feature_key, r.occurred_at, r.model,
+                       r.total_tokens, r.estimated_cost_usd
+                FROM background_requests r
+                JOIN background_events e ON e.event_id=r.event_id
+                WHERE {where_sql}
+            )
+        """
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                f"""
-                SELECT e.*,
-                       (SELECT group_concat(DISTINCT r.model)
-                          FROM background_requests r
-                         WHERE r.event_id=e.event_id AND r.model<>'') AS models
-                FROM background_events e
-                WHERE {where_sql}
-                ORDER BY e.last_seen_at DESC
+                filtered + """
+                SELECT e.*, s.models, s.first_at, s.last_at, s.requests,
+                       s.tokens, s.priced, s.cost
+                FROM (
+                    SELECT event_id, GROUP_CONCAT(DISTINCT NULLIF(model, '')) AS models,
+                           MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at,
+                           COUNT(*) AS requests, SUM(total_tokens) AS tokens,
+                           COUNT(estimated_cost_usd) AS priced, SUM(estimated_cost_usd) AS cost
+                    FROM scoped GROUP BY event_id
+                ) s JOIN background_events e ON e.event_id=s.event_id
+                ORDER BY (e.event_id=?) DESC, s.last_at DESC, e.event_id
                 LIMIT ?
                 """,
-                (*params, max(1, min(int(limit), 500))),
-            ).fetchall()
+                (*params, requested_event_id, max(0, min(int(limit), 500))),
+            ).fetchall() if limit else []
             aggregate = connection.execute(
-                f"""
-                SELECT COUNT(*) AS event_count,
-                       COALESCE(SUM(CASE WHEN e.classification_state='background'
-                                         THEN 1 ELSE 0 END), 0) AS background_event_count,
-                       COALESCE(SUM(CASE WHEN e.classification_state='source_pending'
-                                         THEN 1 ELSE 0 END), 0) AS source_pending_event_count,
-                       COALESCE(SUM(e.request_count), 0) AS request_count,
-                       COALESCE(SUM(e.total_tokens), 0) AS total_tokens,
-                       COALESCE(SUM(e.estimated_cost_usd), 0) AS estimated_cost,
-                       COALESCE(SUM(CASE WHEN e.cost_available=0 THEN 1 ELSE 0 END), 0)
-                           AS unavailable_costs
-                FROM background_events e
-                WHERE {where_sql}
+                filtered + """
+                SELECT COUNT(DISTINCT event_id) AS event_count,
+                       COUNT(DISTINCT CASE WHEN classification_state='background'
+                                           THEN event_id END) AS background_event_count,
+                       COUNT(DISTINCT CASE WHEN classification_state='source_pending'
+                                           THEN event_id END) AS source_pending_event_count,
+                       COUNT(*) AS request_count,
+                       COUNT(estimated_cost_usd) AS priced_request_count,
+                       SUM(total_tokens) AS total_tokens,
+                       SUM(estimated_cost_usd) AS estimated_cost,
+                       GROUP_CONCAT(DISTINCT NULLIF(model, '')) AS models
+                FROM scoped
                 """,
                 tuple(params),
             ).fetchone()
+            groups = []
+            if scope == "background" and not feature_key and limit:
+                groups = connection.execute(
+                    filtered + """
+                    SELECT feature_key, COUNT(DISTINCT event_id) AS event_count,
+                           SUM(total_tokens) AS tokens, SUM(estimated_cost_usd) AS cost,
+                           COUNT(estimated_cost_usd) AS priced, COUNT(*) AS requests,
+                           GROUP_CONCAT(DISTINCT NULLIF(model, '')) AS models
+                    FROM scoped GROUP BY feature_key
+                    ORDER BY cost DESC, tokens DESC, feature_key
+                    """,
+                    tuple(params),
+                ).fetchall()
             feature_rows = connection.execute(
                 """
                 SELECT DISTINCT feature_key, feature_label
@@ -1096,7 +1120,7 @@ class BackgroundUsageStore:
                 WHERE classification_state IN ('background', 'source_pending')
                 ORDER BY feature_label
                 """
-            ).fetchall()
+            ).fetchall() if limit else []
             model_rows = connection.execute(
                 """
                 SELECT DISTINCT r.model
@@ -1106,26 +1130,26 @@ class BackgroundUsageStore:
                   AND r.model<>''
                 ORDER BY r.model
                 """
-            ).fetchall()
-        events = [self._event_summary(row, today_start=today_start) for row in rows]
+            ).fetchall() if limit else []
+        events = [
+            {**self._event_summary(
+                {**dict(row), "first_seen_at": row["first_at"], "last_seen_at": row["last_at"],
+                 "request_count": row["requests"], "total_tokens": row["tokens"],
+                 "cost_available": bool(row["priced"]), "estimated_cost_usd": row["cost"]},
+                today_start=today_start,
+            ), "pricedRequestCount": int(row["priced"])}
+            for row in rows
+        ]
         selected = requested_event_id
         if selected and not any(item["eventId"] == selected for item in events):
             selected = ""
         if not selected and events:
             selected = str(events[0]["eventId"])
-        models_used = sorted(
-            {
-                model_value
-                for item in events
-                for model_value in item.get("models", [])
-                if isinstance(model_value, str) and model_value
-            }
-        )
+        models_used = sorted(filter(None, str(aggregate["models"] or "").split(",")))
         event_count = int(aggregate["event_count"] or 0)
-        unavailable_costs = int(aggregate["unavailable_costs"] or 0)
-        estimated_cost: float | None = float(aggregate["estimated_cost"] or 0.0)
-        if event_count > 0 and unavailable_costs >= event_count:
-            estimated_cost = None
+        request_count = int(aggregate["request_count"])
+        priced_request_count = int(aggregate["priced_request_count"])
+        estimated_cost = aggregate["estimated_cost"] if request_count else 0.0
         feature_options = {
             str(row[0]): (
                 "来源待确认"
@@ -1143,15 +1167,29 @@ class BackgroundUsageStore:
                 "sourcePendingEventCount": int(
                     aggregate["source_pending_event_count"] or 0
                 ),
-                "requestCount": int(aggregate["request_count"] or 0),
+                "requestCount": request_count,
+                "pricedRequestCount": priced_request_count,
                 "totalTokens": int(aggregate["total_tokens"] or 0),
                 "estimatedCostUsd": estimated_cost,
-                "costComplete": unavailable_costs == 0,
+                "costComplete": priced_request_count == request_count,
                 "models": models_used,
                 "costSource": "estimate",
                 "tokensSource": "local_log",
             },
             "events": events,
+            "featureGroups": [
+                {
+                    "featureKey": row["feature_key"],
+                    "featureLabel": background_feature_label(row["feature_key"]),
+                    "eventCount": row["event_count"],
+                    "totalTokens": row["tokens"],
+                    "estimatedCostUsd": row["cost"],
+                    "requestCount": row["requests"],
+                    "pricedRequestCount": row["priced"],
+                    "models": sorted(filter(None, str(row["models"] or "").split(","))),
+                }
+                for row in groups
+            ],
             "selectedEventId": selected,
             "filters": {
                 "features": sorted(
@@ -1203,7 +1241,7 @@ class BackgroundUsageStore:
 
     @staticmethod
     def _event_summary(
-        row: sqlite3.Row,
+        row: sqlite3.Row | Mapping[str, Any],
         *,
         today_start: int,
     ) -> dict[str, object]:

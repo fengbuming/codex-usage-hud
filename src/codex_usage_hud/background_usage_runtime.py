@@ -135,11 +135,15 @@ class BackgroundUsageRuntime:
             "feature": str(filters.get("feature") or ""),
             "model": str(filters.get("model") or ""),
             "event_id": str(filters.get("event_id") or ""),
+            "scope": str(filters.get("scope") or ""),
         }
         return self.store.query(**allowed)
 
     def detail(self, event_id: object) -> dict[str, object] | None:
         return self.store.detail(event_id)
+
+    def usage_summary(self, range_key: str) -> dict[str, object]:
+        return self.store.query(range_key=range_key, limit=0)
 
     def policy_query(self, feature_key: object, event_id: object = "") -> dict[str, object]:
         return self.control.query(feature_key, event_id)
