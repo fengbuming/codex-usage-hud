@@ -1933,7 +1933,9 @@ TEXT = r"""
       applyOverlayPayload(root, { ...(payload || {}), ...(domains.overlay || {}) });
     }
     if ("backgroundUsage" in domains) {
-      backgroundUsageDomain.apply(root, { ...(payload || {}), ...(domains.backgroundUsage || {}) });
+      const backgroundPayload = { ...(payload || {}), ...(domains.backgroundUsage || {}) };
+      backgroundUsageDomain.apply(root, backgroundPayload);
+      settingsShellDomain.syncBackgroundModelFailureNotice?.(backgroundPayload.backgroundUsageNotification?.modelFailures);
     }
     if ("diagnostics" in domains) {
       diagnosticsDomain.apply(root, { ...(payload || {}), ...(domains.diagnostics || {}) });

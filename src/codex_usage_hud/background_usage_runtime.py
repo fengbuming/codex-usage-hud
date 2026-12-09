@@ -7,6 +7,7 @@ from datetime import datetime
 import logging
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -16,12 +17,14 @@ from .core.background_usage import BackgroundUsageScanner, BackgroundUsageStore
 from .core.runtime_errors import RuntimeErrorRegistry
 from .core.runtime_events import RuntimeEventBus
 from .platforms.file_watcher import FileChangeWatcher, FileWatchSpec
+from .provider_background_failures import BACKGROUND_FAILURE_TTL, background_failure_path, recent_background_failures
 
 
 _LOGGER = logging.getLogger("codex_usage_hud.background_usage")
 _LOGGER.addHandler(logging.NullHandler())
 BACKGROUND_USAGE_DATABASE_FILENAME = "background-usage.sqlite3"
 BACKGROUND_USAGE_WATCHER_FALLBACK_SECONDS = 5.0
+_MODEL_FAILURE_CHANGED = "provider-background-model-failure"
 
 
 class BackgroundUsageRuntime:
@@ -45,6 +48,9 @@ class BackgroundUsageRuntime:
         self.logs_path = Path(logs_path)
         self.state_path = Path(state_path)
         self.store = BackgroundUsageStore(database_path)
+        self._model_failure_path = background_failure_path(Path(database_path).parent)
+        self._model_failures: list[dict[str, str]] = []
+        self._model_failures_read_at = 0.0
         self.control = BackgroundControlService(
             Path(database_path).parent,
         )
@@ -95,8 +101,10 @@ class BackgroundUsageRuntime:
             [
                 FileWatchSpec.file(self.logs_path, "background-usage-log"),
                 FileWatchSpec.file(self.state_path, "background-usage-state"),
+                FileWatchSpec.file(self._model_failure_path, _MODEL_FAILURE_CHANGED),
             ]
         )
+        self._refresh_model_failures()
         self.request_scan()
         return self
 
@@ -187,6 +195,12 @@ class BackgroundUsageRuntime:
             notification = self._notification_index.get(session_id) or {}
             return {**notification, **self._session_records}
 
+    def model_failures(self) -> list[dict[str, str]]:
+        with self._notification_lock:
+            if time.monotonic() - self._model_failures_read_at >= BACKGROUND_FAILURE_TTL:
+                return []
+            return list(self._model_failures)
+
     def range_for_event(self, event_id: object) -> str:
         return self.store.range_for_event(event_id, now=self._local_now())
 
@@ -220,8 +234,26 @@ class BackgroundUsageRuntime:
 
     def _on_source_changed(self, reasons: set[str], paths: set[Path]) -> None:
         del paths
+        if _MODEL_FAILURE_CHANGED in reasons or "file_watcher.overflow" in reasons:
+            self._refresh_model_failures()
+        if reasons == {_MODEL_FAILURE_CHANGED}:
+            return
         _LOGGER.debug("background_usage_source_changed reasons=%s", sorted(reasons))
         self.request_scan()
+
+    def _refresh_model_failures(self) -> None:
+        try:
+            failures = recent_background_failures(self._model_failure_path)
+        except (OSError, sqlite3.Error):
+            return
+        with self._notification_lock:
+            changed = failures != self._model_failures
+            self._model_failures = failures
+            self._model_failures_read_at = time.monotonic()
+        if changed:
+            publish = getattr(self.event_bus, "publish", None)
+            if callable(publish):
+                publish("provider_background_failure_changed", source="background_usage")
 
     def _run(self) -> None:
         pending_deadline: float | None = None

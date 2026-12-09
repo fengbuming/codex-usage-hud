@@ -655,7 +655,8 @@ def _provider_route(path: Path, provider: str, definitions: Mapping) -> dict:
             raise ValueError("所选供应商不支持 Responses API。")
         route = {"base_url": definition.base_url, "enabled": definition.use_proxy,
                  "port": definition.proxy_port, "model": definition.desktop_model,
-                 "models": list(definition.desktop_models), "headers": {}}
+                 "models": list(definition.desktop_models), "headers": {},
+                 "background_model_mappings": dict(definition.background_model_mappings)}
         entry = next((v for k, v in raw.get("model_providers", {}).items()
                       if str(k).casefold() == definition.provider_id.casefold()), {})
         if entry.get("auth"):
@@ -725,7 +726,7 @@ def activate_gateway(
     from . import codex_provider_config as config
     from .provider_proxy import with_proxy_metadata
     from .provider_gateway_auth import GATEWAY_PATH_ID, with_gateway_auth
-    from .provider_gateway_config import clear_provider_subtables, gateway_http_transport
+    from .provider_gateway_config import clear_provider_subtables, provider_http_transport
 
     if not path.exists():
         return
@@ -777,7 +778,7 @@ def activate_gateway(
         old_metadata = config.proxy_metadata(definition.section_text)
         old_metadata.update(base_url=definition.base_url, enabled=definition.use_proxy,
                             port=definition.proxy_port, gateway=True)
-        body = gateway_http_transport(body, old_metadata, newline)
+        body = provider_http_transport(body, old_metadata, newline)
         body = config._set_quoted_value(body, "base_url", endpoint, newline)
         candidate = config._replace_section_body(candidate, definition.provider_id,
                                                  with_proxy_metadata(body, old_metadata, newline))
@@ -819,7 +820,7 @@ def prepare_exit(provider: str, *, config_path: Path | None = None,
     """Restore a usable direct config before authorizing normal HUD shutdown."""
     from . import codex_provider_config as config
     from .provider_gateway_auth import with_gateway_auth
-    from .provider_gateway_config import clear_provider_subtables, copy_provider_settings, with_websocket_setting
+    from .provider_gateway_config import clear_provider_subtables, copy_provider_settings, provider_http_transport
     from .provider_proxy import updated_proxy_metadata, with_proxy_metadata
 
     path = config_path or config.default_codex_config_path()
@@ -840,8 +841,7 @@ def prepare_exit(provider: str, *, config_path: Path | None = None,
         body = config._section_range(candidate, definition.provider_id)[2]
         route_metadata = config.proxy_metadata(definition.section_text)
         route_metadata.pop("gateway", None)
-        if "gateway_websockets" in route_metadata:
-            body = with_websocket_setting(body, route_metadata.pop("gateway_websockets"), newline)
+        body = provider_http_transport(body, route_metadata, newline)
         route_metadata = updated_proxy_metadata(
             route_metadata, base_url=definition.base_url, enabled=definition.use_proxy,
             port=definition.proxy_port, model=definition.desktop_model, models=list(definition.desktop_models),

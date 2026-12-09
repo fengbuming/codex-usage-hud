@@ -14,6 +14,10 @@ _ID_HEADERS = ("x-request-id", "request-id", "x-req-id", "req-id", "reqid", "x-c
 _ID_KEYS = ("request_id", "requestId", "reqId", "req_id")
 _CHUNK = 65536
 _LOGGER = logging.getLogger(__name__)
+_MODEL_AVAILABILITY_CODES = {
+    "model_not_found", "model_not_available", "model_unavailable",
+    "model_not_supported", "unsupported_model", "model_not_enabled", "invalid_model",
+}
 
 
 def clean_label(value: object) -> str:
@@ -139,7 +143,27 @@ def annotate_http_error(body: bytes, context: str) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers) -> bytes:
+def model_availability_error(payload, model: str) -> bool:
+    if isinstance(payload, bytes):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, UnicodeError, RecursionError):
+            return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error", payload)
+    if not isinstance(error, dict):
+        return False
+    if any(str(error.get(key, "")).lower() in _MODEL_AVAILABILITY_CODES for key in ("code", "type")):
+        return True
+    message = str(error.get("message", "")).lower()
+    return model.lower() in message and bool(re.search(
+        r"does not exist|not found|not supported|is unavailable|not available|不存在|不可用|不支持|无可用渠道",
+        message,
+    ))
+
+
+def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers, on_error=None) -> bytes:
     lines = frame.splitlines()
     data = b"\n".join(line[5:].lstrip(b" ") for line in lines if line.startswith(b"data:"))
     try:
@@ -156,6 +180,8 @@ def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers)
         message = (payload.get("response") or {}).get("error") if isinstance(payload.get("response"), dict) else None
     if not isinstance(message, dict):
         message = payload
+    if on_error is not None:
+        on_error(message)
     original = message.get("message")
     if not isinstance(original, str):
         return frame
@@ -172,8 +198,9 @@ def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers)
 class SseDiagnostics:
     """Buffer at most one small SSE event; leave large events untouched."""
 
-    def __init__(self, route, hud_id, headers):
+    def __init__(self, route, hud_id, headers, on_error=None):
         self.route, self.hud_id, self.headers = route, hud_id, headers
+        self.on_error = on_error
         self.pending = bytearray()
         self.passthrough = False
 
@@ -184,7 +211,9 @@ class SseDiagnostics:
             end = match.end()
             frame = bytes(self.pending[:end])
             del self.pending[:end]
-            result.extend(frame if self.passthrough else annotate_sse_frame(frame, self.route, self.hud_id, self.headers))
+            result.extend(frame if self.passthrough else annotate_sse_frame(
+                frame, self.route, self.hud_id, self.headers, self.on_error,
+            ))
             self.passthrough = False
         if len(self.pending) > _CHUNK:
             result.extend(self.pending[:-3])

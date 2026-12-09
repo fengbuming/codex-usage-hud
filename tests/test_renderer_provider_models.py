@@ -10,6 +10,69 @@ def run_js(script):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_background_picker_prices_sort_numerically_and_keep_missing_last():
+    start = SETTINGS.index("      function providerBackgroundOptions(")
+    end = SETTINGS.index("      const backgroundModelTaskLabels", start)
+    run_js(r"""
+const assert = require('node:assert/strict');
+const settingsProviderPriceSourceTable = (settings, provider) => settings[provider];
+const normalizePriceModel = (model) => model.toLowerCase().split('/').at(-1);
+const priceModelPatternMatches = (pattern, model) => model.startsWith(pattern.slice(0, -1));
+""" + SETTINGS[start:end] + r"""
+const models = ['missing', 'premium', 'lower', 'higher-output', 'vendor/free', 'family-fast'];
+const actual = providerBackgroundOptions(models, 'demo', {
+  demo: {premium:{input:10,output:12}, lower:{input:2,output:3}, 'higher-output':{input:2,output:5},
+    free:{input:0,output:0}, 'family-*':{input:3,output:9}}
+});
+assert.deepEqual(actual.map(x=>x.model), ['vendor/free','lower','higher-output','family-fast','premium','missing']);
+assert.deepEqual(actual[0].price, {input:0,output:0});
+assert.equal(actual.at(-1).price, null);
+""")
+
+
+def test_background_failure_notice_deduplicates_and_opens_the_affected_provider():
+    start = SETTINGS.index("      const backgroundModelFailureKeys")
+    end = SETTINGS.index("      function providerBackgroundMappings", start)
+    run_js(r"""
+const assert = require('node:assert/strict');
+let appended = 0;
+let opened;
+const settingsModalId = 'settings';
+const hudSettingsFromPayload = () => ({provider_registry:{demo:{name:'Demo'}}});
+const providerDisplayName = () => 'Demo';
+const escapeHtml = String;
+const renderSettingsModal = tab => assert.equal(tab, 'settings');
+const openProviderConfigDialog = (provider, options) => { opened = [provider, options]; };
+global.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  createElement: () => ({
+    dataset:{}, buttons:{},
+    querySelector(selector) {
+      return {addEventListener: (_event, handler) => { this.buttons[selector] = handler; }};
+    },
+    remove() { this.isConnected = false; },
+  }),
+  body:{appendChild(node) { node.isConnected = true; appended++; }},
+};
+""" + SETTINGS[start:end] + r"""
+const failure = {provider:'demo',task:'thread_title',model:'original',attemptedModel:'substitute'};
+syncBackgroundModelFailureNotice([{...failure,task:'user'}, {...failure,provider:'missing'}]);
+assert.equal(appended, 0);
+syncBackgroundModelFailureNotice([failure]);
+assert.match(backgroundModelFailureNotice.innerHTML, /生成标题.*报告/s);
+assert.match(backgroundModelFailureNotice.innerHTML, /substitute/);
+backgroundModelFailureNotice.buttons['[data-background-failure-configure]']();
+assert.deepEqual(opened, ['demo', {backgroundFailure:failure}]);
+syncBackgroundModelFailureNotice([failure]);
+assert.equal(appended, 1);
+syncBackgroundModelFailureNotice([{...failure, attemptedModel:'new-substitute'}]);
+assert.equal(appended, 2);
+backgroundModelFailureNotice.buttons['[data-background-failure-close]']();
+assert.equal(backgroundModelFailureNotice, null);
+""")
+
+
 def test_model_list_preserves_selection_default_and_request_identity():
     start = SETTINGS.index("      function applyProviderConnectivityStatus(")
     end = SETTINGS.index("      function showProviderChatTest(", start)
@@ -237,6 +300,66 @@ assert.equal(selectAll.disabled,true);
 // 搜索时取消全选仍能清空被过滤隐藏的选择。
 setProviderDesktopModelsChecked(pickerLayer,false);
 assert.deepEqual(providerDesktopModelSelectionValues(pickerLayer),[]);
+''')
+
+
+def test_background_model_view_uses_full_catalog_without_changing_chat_selection():
+    start = SETTINGS.index("      function providerDesktopModelSelection(")
+    end = SETTINGS.index("      function showProviderChatTest(", start)
+    run_js(r'''
+const assert = require('node:assert/strict');
+const node = () => ({events: {}, dataset: {}, innerHTML: '', addEventListener(name, handler) {
+  this.events[name] = handler;
+}, focus() { this.focused = true; }});
+const entry = node(), models = node(), mappingView = node(), back = node(), done = node();
+const list = node(), note = node(), heading = node(), chatList = node();
+mappingView.hidden = true;
+mappingView.querySelector = selector => ({
+  '[data-provider-background-models-back=""]': back,
+  '[data-provider-background-models-done=""]': done,
+  '[data-provider-background-models-list=""]': list,
+  '[data-provider-background-models-note=""]': note,
+  '[data-provider-background-models-heading=""]': heading,
+})[selector];
+const picker = node();
+picker.querySelector = selector => ({
+  '[data-provider-background-models-open=""]': entry,
+  '[data-provider-models-view=""]': models,
+  '[data-provider-background-models-view=""]': mappingView,
+  '[data-provider-config-models-list=""]': chatList,
+})[selector];
+picker.querySelectorAll = () => [];
+const layer = {querySelector: () => picker, querySelectorAll: () => []};
+const hudSettingsFromPayload = () => ({});
+const settingsProviderPriceSourceTable = () => ({});
+const normalizePriceModel = String;
+function escapeHtml(text) {
+  return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+}
+''' + SETTINGS[start:end] + r'''
+bindProviderBackgroundPicker(layer, picker, {});
+assert.equal(entry.hidden, true);
+assert.equal(mappingView.hidden, true);
+assert.deepEqual(providerBackgroundMappings(layer), {});
+renderProviderDesktopModelOptions(layer, ['gpt-6.1-terra', 'other-luna', 'other-sol']);
+assert.equal(entry.hidden, false);
+entry.events.click();
+assert.equal(models.hidden, true);
+assert.equal(mappingView.hidden, false);
+assert.match(list.innerHTML, /data-provider-background-model-source="gpt-6-luna"/);
+assert.doesNotMatch(list.innerHTML, /data-provider-background-model-source="gpt-6.1-terra"/);
+assert.match(list.innerHTML, /<option value="other-luna">other-luna · 无单价<\/option>/);
+assert.doesNotMatch(chatList.innerHTML, / checked/);
+list.events.change({target: {getAttribute: () => 'gpt-6-luna', value: 'other-luna'}});
+done.events.click();
+assert.equal(mappingView.hidden, true);
+assert.equal(models.hidden, false);
+assert.deepEqual(providerBackgroundMappings(layer), {'gpt-6-luna': 'other-luna'});
+renderProviderDesktopModelOptions(layer, ['gpt-6-luna', 'gpt-6.1-terra', 'other-luna']);
+assert.match(list.innerHTML, /目录已列出/);
+assert.deepEqual(providerBackgroundMappings(layer), {'gpt-6-luna': 'other-luna'});
+list.events.change({target: {getAttribute: () => 'gpt-6-luna', value: ''}});
+assert.deepEqual(providerBackgroundMappings(layer), {});
 ''')
 
 

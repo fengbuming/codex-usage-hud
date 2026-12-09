@@ -30,14 +30,21 @@ from .provider_gateway_auth import GATEWAY_AUTH_HEADER, GATEWAY_PATH_ID, gateway
 from .request_body import BodyFiles, RequestBody, body_field, decode_body, receive_body, replace_body_fields
 from .provider_proxy_diagnostics import (
     HUD_REQUEST_HEADER, SseDiagnostics, annotate_http_error, diagnostic_text, error_body_chunks,
-    sample_error_body, upstream_request_id,
+    model_availability_error, sample_error_body, upstream_request_id,
 )
+from .provider_background_failures import record_background_failure
 
 MARKER = "# codex-hud-proxy: "
 _METADATA = re.compile(r"(?m)^# codex-hud-proxy: (.+)\r?$")
 _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                 "te", "trailer", "transfer-encoding", "upgrade"}
 _LOGGER = logging.getLogger(__name__)
+_ROUTE_FIELDS = ("base_url", "enabled", "port", "model", "models", "background_model_mappings")
+_MAPPABLE_BACKGROUND_SOURCES = frozenset({
+    "thread_title", "thread_description", "thread_summary", "memory_extraction",
+    "memory_consolidation", "ambient_suggestions", "commit_message", "pull_request_message",
+    "commit_pull_request_message",
+})
 
 # Gateway clients are Codex transports. Vendor-specific fields must come from
 # the selected route, even if an old native identity's definition was deleted.
@@ -112,6 +119,60 @@ def _rewrite_model(body: bytes | None, target_model: object, allowed_models: obj
     return replace_body_fields(body, {"model": model})
 
 
+def _rewrite_background_model(body, headers: Mapping, mappings: Mapping[str, str] | None):
+    """Apply provider aliases only to explicitly identified background inference."""
+    if not body or not isinstance(mappings, Mapping) or not mappings:
+        return body
+    try:
+        model = body_field(body, "model")
+    except (OSError, TypeError, ValueError):
+        return body
+    target = mappings.get(model) if isinstance(model, str) else None
+    if isinstance(target, str) and target and _background_request_task(body, headers):
+        return replace_body_fields(body, {"model": target})
+    return body
+
+
+def _background_request_task(body, headers: Mapping) -> str:
+    headers = {key.lower(): value for key, value in headers.items()}
+    metadata_key = "x-codex-turn-metadata"
+    try:
+        if not body or body_field(body, "generate") is False:
+            return ""
+        client = body_field(body, "client_metadata", {})
+        if not isinstance(client, dict):
+            return ""
+        metadata = []
+        for fields in (headers, client):
+            if metadata_key in fields:
+                entry = fields[metadata_key]
+                entry = json.loads(entry) if isinstance(entry, str) else entry
+                if not isinstance(entry, dict):
+                    return ""
+                metadata.append(entry)
+        kinds = {entry["request_kind"] for entry in metadata if entry.get("request_kind")}
+        sources = {entry["thread_source"] for entry in metadata if entry.get("thread_source")}
+        subagent = headers.get("x-openai-subagent")
+        if subagent:
+            sources.add(subagent)
+    except (OSError, TypeError, ValueError):
+        return ""
+    if kinds == {"memory"}:
+        if len(sources) <= 1 and sources <= {"memory_extraction", "memory_consolidation"}:
+            return next(iter(sources), "memory_extraction")
+    elif kinds <= {"turn"} and len(sources) == 1 and sources <= _MAPPABLE_BACKGROUND_SOURCES:
+        return next(iter(sources))
+    return ""
+
+
+def _background_notice_model(body) -> str:
+    try:
+        model = body_field(body, "model")
+    except (OSError, TypeError, ValueError):
+        return ""
+    return model if isinstance(model, str) and 0 < len(model) <= 200 else ""
+
+
 def _source_evidence_from_request(
     headers: Mapping[str, object],
     body: bytes | RequestBody | None,
@@ -162,6 +223,10 @@ def _source_evidence_from_request(
     thread_id = next(iter(thread_ids), "")
     turn_id = next(iter(turn_ids), "")
     source = next(iter(source_names), "")
+    subagent = headers.get("x-openai-subagent")
+    if source and subagent and source != subagent:
+        return None
+    source = source or str(subagent or "")
     kind = next(iter(kinds), "")
     if kind == "memory":
         # Detached extraction can carry the parent thread ID in flat metadata.
@@ -202,9 +267,8 @@ def with_proxy_metadata(body: str, metadata: dict, newline: str) -> str:
 def updated_proxy_metadata(metadata: dict, **changes) -> dict:
     """Retain immutable committed routes used by already-created sessions."""
     updated = {**metadata, **changes}
-    keys = ("base_url", "enabled", "port", "model", "models")
-    if metadata.get("token") and any(metadata.get(key) != updated.get(key) for key in keys):
-        previous = {key: metadata[key] for key in (*keys, "token") if key in metadata}
+    if metadata.get("token") and any(metadata.get(key) != updated.get(key) for key in _ROUTE_FIELDS):
+        previous = {key: metadata[key] for key in (*_ROUTE_FIELDS, "token") if key in metadata}
         updated["previous_routes"] = [*metadata.get("previous_routes", []), previous]
         updated.pop("token", None)
     return updated
@@ -213,11 +277,12 @@ def updated_proxy_metadata(metadata: dict, **changes) -> dict:
 def proxy_route_required(metadata: Mapping[str, object]) -> bool:
     """Return whether new requests need the loopback relay.
 
-    A provider without an upstream HTTP proxy and without a Desktop model
-    rewrite can use its upstream URL directly. Existing loopback tokens are
-    still warmed during activation so already-created sessions keep working.
+    Providers using a network proxy or model rewriting need a loopback route.
+    Activation also warms committed endpoints for already-created sessions.
     """
     if bool(metadata.get("enabled")):
+        return True
+    if metadata.get("background_model_mappings"):
         return True
     if str(metadata.get("model") or "").strip():
         return True
@@ -258,7 +323,7 @@ class ProviderProxyRelay:
             # the route used by existing sessions.
             for previous in metadata.get("previous_routes", []):
                 self.route({key: previous[key] for key in
-                            ("base_url", "enabled", "port", "token", "model", "models") if key in previous}, config_path)
+                            (*_ROUTE_FIELDS, "token") if key in previous}, config_path)
             self._start()
             token = str(metadata.get("token") or secrets.token_urlsafe(24))
             if token == GATEWAY_PATH_ID:
@@ -481,12 +546,17 @@ class ProviderProxyRelay:
                     if upgrade:
                         headers.update({"Connection": "Upgrade", "Upgrade": "websocket"})
                     body = receive_body(self.rfile, self.headers, body_files)
-                    if gateway and self.headers.get("Content-Encoding"):
-                        body = decode_body(body, self.headers["Content-Encoding"])
+                    request_path = urlsplit(target).path.rstrip("/")
+                    mappings = route.get("background_model_mappings") if (
+                        self.command == "POST" and not upgrade and request_path.endswith("/responses")
+                    ) else None
+                    encoding = self.headers.get("Content-Encoding")
+                    if gateway and encoding:
+                        body = decode_body(body, encoding)
                         headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
                     if gateway and body is not None and not any(key.lower() == "content-type" for key in headers):
                         headers["Content-Type"] = "application/json"
-                    request_path = urlsplit(target).path.rstrip("/")
+                    task = original_model = ""
                     if request_path.endswith(("/responses", "/responses/compact")):
                         if gateway and request_path.endswith("/responses") and not upgrade:
                             from .provider_gateway import bind_image_draft
@@ -504,7 +574,24 @@ class ProviderProxyRelay:
 
                             serve_image_generation(self, gateway_path, route, body)
                             return
-                        body = _rewrite_model(body, route.get("model"), route.get("models"))
+                        original_body = mapping_body = body
+                        observe_background = self.command == "POST" and not upgrade and request_path.endswith("/responses")
+                        if not gateway and observe_background and encoding:
+                            try:
+                                mapping_body = decode_body(body, encoding)
+                            except ValueError:
+                                pass
+                        if observe_background:
+                            task = _background_request_task(mapping_body, self.headers)
+                            if task:
+                                original_model = _background_notice_model(mapping_body)
+                        mapped = _rewrite_background_model(mapping_body, self.headers, mappings)
+                        if mapped is not mapping_body:
+                            body = mapped
+                            if not gateway and encoding:
+                                headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
+                        else:
+                            body = _rewrite_model(body, route.get("model"), route.get("models"))
                         if gateway:
                             from .provider_gateway import prepare_request_body
 
@@ -515,6 +602,24 @@ class ProviderProxyRelay:
                                 from .provider_gateway import apply_request_service_tier
 
                                 body = apply_request_service_tier(body, route.get("service_tier_override"))
+                    attempted_model = (
+                        _background_notice_model(mapping_body if body is original_body else body)
+                        if original_model else ""
+                    )
+                    provider = route.get("provider")
+
+                    def report_model_failure(error):
+                        if not model_availability_error(error, attempted_model):
+                            return
+                        provider_id = provider or relay._legacy_notice_provider(token)
+                        if not provider_id:
+                            return
+                        try:
+                            record_background_failure(provider_id, task, original_model, attempted_model)
+                        except (OSError, sqlite3.Error):
+                            _LOGGER.debug("background_model_failure_notice_unavailable", exc_info=True)
+
+                    on_model_error = report_model_failure if attempted_model and provider != "openai" else None
                     if isinstance(body, RequestBody):
                         headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
                         headers["Content-Length"] = str(body.size)
@@ -526,6 +631,8 @@ class ProviderProxyRelay:
                     sample = sample_error_body(error_chunks) if error_chunks is not None else b""
                     if error_chunks is not None:
                         upstream_id = upstream_request_id(response.headers, sample)
+                        if on_model_error is not None and response.status in {400, 403, 404, 422, 503}:
+                            on_model_error(sample)
                     upstream_response_received = True
                     self.send_response_only(response.status, response.reason)
                     omitted = _HOP_HEADERS | {"content-length", HUD_REQUEST_HEADER.lower(), "x-codex-hud-upstream-request-id", "x-codex-hud-diagnostic"}
@@ -574,7 +681,7 @@ class ProviderProxyRelay:
                                     self.wfile.write(data)
                                     self.wfile.flush()
                             else:
-                                sse = SseDiagnostics(route, self.hud_request_id, response.headers) if (
+                                sse = SseDiagnostics(route, self.hud_request_id, response.headers, on_model_error) if (
                                     "text/event-stream" in str(response.getheader("Content-Type", "")).lower()
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
@@ -598,6 +705,21 @@ class ProviderProxyRelay:
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
 
         return Handler
+
+    def _legacy_notice_provider(self, token: str) -> str:
+        from .codex_provider_config import read_provider_definitions
+
+        with self.lock:
+            paths = tuple(self.config_paths)
+        for path in paths:
+            try:
+                for provider, definition in read_provider_definitions(path).items():
+                    metadata = proxy_metadata(definition.section_text)
+                    if any(route.get("token") == token for route in (metadata, *metadata.get("previous_routes", []))):
+                        return provider
+            except (OSError, TypeError, ValueError):
+                continue
+        return ""
 
     def activate(self, config_path: Path) -> None:
         self._rewrite(config_path, activate=True)
@@ -704,7 +826,7 @@ class DetachedProviderProxyRelay(ProviderProxyRelay):
                 if route.get("token"):
                     try:
                         self.route({key: route[key] for key in
-                                    ("base_url", "enabled", "port", "token", "model", "models")
+                                    (*_ROUTE_FIELDS, "token")
                                     if key in route}, config_path)
                     except (OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
                         _LOGGER.warning("provider_legacy_route_restore_failed error=%s", type(exc).__name__)

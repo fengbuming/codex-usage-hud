@@ -2237,7 +2237,13 @@ class BackgroundUsageScanner:
                         provider_key
                         and thread_id not in visible
                         and thread_id not in child_threads
-                        and thread_id not in (user_turn_threads or set())
+                        and (
+                            thread_id not in (user_turn_threads or set())
+                            or (
+                                provider_source == PROVIDER_METADATA_EVIDENCE_SOURCE
+                                and provider_key == TITLE_DESCRIPTION_FEATURE_KEY
+                            )
+                        )
                     ):
                         repaired_feature = BackgroundFeature(
                             provider_key,
@@ -2302,7 +2308,7 @@ class BackgroundUsageScanner:
                 and not prompt
                 and next_state == "background"
                 and feature_key == TITLE_DESCRIPTION_FEATURE_KEY
-                and next_attribution == PROVIDER_PROMPT_EVIDENCE_SOURCE
+                and next_attribution in {PROVIDER_PROMPT_EVIDENCE_SOURCE, PROVIDER_METADATA_EVIDENCE_SOURCE}
                 and title_session_candidates
             ):
                 next_related_session_id = self._title_session_from_context(

@@ -66,6 +66,22 @@ def headers(thread_id):
     return {"x-codex-turn-metadata": json.dumps({"thread_id": thread_id})}
 
 
+def test_background_model_mappings_follow_gateway_provider_and_round_trip(active):
+    path, relay, _ = active
+    mappings = {"gpt-6-luna": "alpha-luna"}
+    config.save_provider_configs({
+        "provider_id": "alpha", "base_url": "https://alpha.example/v1",
+        "background_model_mappings": mappings,
+    }, config_path=path)
+    assert gateway.resolve_route(path, headers(A), generation=True)["background_model_mappings"] == mappings
+    gateway.select_provider("beta", config_path=path)
+    assert gateway.resolve_route(path, headers(B), generation=True)["background_model_mappings"] == {}
+    registry = discover_provider_registry(user_config=UserConfig(), config_path=path)
+    payload = _provider_registry_payload(SimpleNamespace(provider_registry=registry))
+    assert payload["alpha"]["backgroundModelMappings"] == mappings
+    assert payload["beta"]["backgroundModelMappings"] == {}
+
+
 def state_thread(path, thread_id, provider, created_at=1):
     with sqlite3.connect(path.parent / "state_5.sqlite") as db:
         db.execute("CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, model_provider TEXT, created_at INTEGER)")

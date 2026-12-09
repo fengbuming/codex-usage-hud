@@ -126,6 +126,8 @@ def reduce_event(
     elif event_type == "background_usage_changed":
         plan.request_background_usage()
         plan.request_domains("backgroundUsage", "usageInsights", force_fast=True)
+    elif event_type == "provider_background_failure_changed":
+        plan.request_domains("backgroundUsage", force_fast=True)
     elif event_type == "renderer_theme_changed":
         context = getattr(event, "context", None)
         theme = context.get("theme") if isinstance(context, Mapping) else None

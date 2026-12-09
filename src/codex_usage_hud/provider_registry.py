@@ -7,7 +7,7 @@ keyed by the session/accounting `model_provider` value.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -38,6 +38,7 @@ class ProviderRegistryEntry:
     proxy_port: int = 7897
     desktop_model: str = ""
     desktop_models: tuple[str, ...] = ()
+    background_model_mappings: Mapping[str, str] = field(default_factory=dict)
     from_base_config: bool = False
     from_profile: bool = False
     from_provider_definition: bool = False
@@ -154,6 +155,7 @@ def discover_provider_registry(
                         "proxy_port": definition.proxy_port,
                         "desktop_model": definition.desktop_model,
                         "desktop_models": definition.desktop_models,
+                        "background_model_mappings": definition.background_model_mappings,
                     }
                 )
 
@@ -197,6 +199,7 @@ def discover_provider_registry(
             proxy_port=int(state.get("proxy_port", 7897)),
             desktop_model=str(state.get("desktop_model") or ""),
             desktop_models=tuple(state.get("desktop_models") or ()),
+            background_model_mappings=dict(state.get("background_model_mappings") or {}),
             from_base_config=bool(state.get("from_base_config")),
             from_profile=bool(state.get("from_profile")),
             from_provider_definition=bool(state.get("from_provider_definition")),

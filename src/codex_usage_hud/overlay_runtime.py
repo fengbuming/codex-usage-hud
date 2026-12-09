@@ -88,6 +88,9 @@ def _background_usage_notification_for_session(
     session_id: object,
 ) -> dict[str, object]:
     runtime = getattr(context, "background_usage_runtime", None)
+    get_failures = getattr(runtime, "model_failures", None)
+    failures = get_failures() if callable(get_failures) else []
+    notice = {"modelFailures": failures} if failures else {}
     session_usage = getattr(runtime, "session_usage_for_session", None)
     notification_for_session = (
         session_usage
@@ -96,7 +99,7 @@ def _background_usage_notification_for_session(
     )
     normalized_session_id = str(session_id or "").strip()
     if not normalized_session_id or not callable(notification_for_session):
-        return {}
+        return notice
     try:
         raw = notification_for_session(normalized_session_id)
     except Exception as exc:
@@ -105,13 +108,13 @@ def _background_usage_notification_for_session(
             normalized_session_id,
             exc,
         )
-        return {}
+        return notice
     if not isinstance(raw, Mapping):
-        return {}
+        return notice
     try:
         count = max(0, int(raw.get("count") or 0))
     except (TypeError, ValueError, OverflowError):
-        return {}
+        return notice
     event_id = str(raw.get("eventId") or "").strip()
     range_key = str(raw.get("range") or "today").strip().lower()
     if range_key not in {"today", "7d", "30d", "all"}:
@@ -120,6 +123,7 @@ def _background_usage_notification_for_session(
     if isinstance(records, list) and records:
         record_count = raw.get("recordCount")
         return {
+            **notice,
             "sessionId": normalized_session_id,
             "recordCount": max(record_count, len(records))
             if isinstance(record_count, int)
@@ -130,8 +134,8 @@ def _background_usage_notification_for_session(
             "range": range_key,
         }
     if count <= 0 or not event_id:
-        return {}
-    return {"count": count, "eventId": event_id, "range": range_key}
+        return notice
+    return {**notice, "count": count, "eventId": event_id, "range": range_key}
 
 
 def _work_overlay_items_with_background_usage(

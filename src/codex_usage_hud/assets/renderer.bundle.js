@@ -11339,6 +11339,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           desktopModels: Array.isArray(detail.desktopModels)
             ? detail.desktopModels.map((model) => String(model || "").trim()).filter(Boolean)
             : [String(detail.desktopModel || "").trim()].filter(Boolean),
+          backgroundModelMappings: detail.backgroundModelMappings || {},
           apiKey: "",
           currentApiKey: String(detail.apiKey || ""),
           isNew: !defined,
@@ -12080,6 +12081,178 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return list.map((model) => String(model || "").trim()).filter(Boolean);
       }
 
+      const providerBackgroundModelLabels = {
+        "gpt-6-luna": "标题、描述、进度摘要、记忆提取、首页建议等",
+        "gpt-6.1-terra": "记忆整合",
+      };
+      const providerBackgroundPickers = new WeakMap();
+      const backgroundModelFailureKeys = new Set();
+      let backgroundModelFailureNotice = null;
+
+      function providerBackgroundOptions(models, provider, settings = hudSettingsFromPayload()) {
+        const prices = settingsProviderPriceSourceTable(settings, provider);
+        const normalizedPrices = new Map(Object.entries(prices).map(([key, price]) => [normalizePriceModel(key), price]));
+        const patterns = [...normalizedPrices].filter(([key]) => /[*?]/.test(key));
+        return models.map((model) => {
+          const name = normalizePriceModel(model);
+          const price = Object.hasOwn(prices, model) ? prices[model] : normalizedPrices.get(name)
+            || patterns.find(([key]) => priceModelPatternMatches(key, name))?.[1];
+          const input = price?.input == null ? NaN : Number(price.input);
+          const output = price?.output == null ? NaN : Number(price.output);
+          return { model, price: Number.isFinite(input) && Number.isFinite(output) ? { input, output } : null };
+        }).sort((a, b) => {
+          if (a.price && b.price) return a.price.input - b.price.input || a.price.output - b.price.output || a.model.localeCompare(b.model);
+          if (a.price || b.price) return a.price ? -1 : 1;
+          return a.model.localeCompare(b.model);
+        });
+      }
+
+      const backgroundModelTaskLabels = {
+        thread_title: "生成标题", thread_description: "生成描述", thread_summary: "生成进度摘要",
+        memory_extraction: "提取记忆", memory_consolidation: "整合记忆", ambient_suggestions: "生成首页建议",
+        commit_message: "生成提交信息", pull_request_message: "生成 PR 描述",
+        commit_pull_request_message: "生成提交信息和 PR 描述",
+      };
+
+      function syncBackgroundModelFailureNotice(failures) {
+        if (backgroundModelFailureNotice?.isConnected || !Array.isArray(failures)) return;
+        if (document.getElementById(settingsModalId)?.hidden === false
+          || document.querySelector('[data-codex-provider-migrate-layer], [data-codex-provider-gateway-layer]')) return;
+        const settings = hudSettingsFromPayload();
+        const failure = failures.find((entry) => {
+          if (!entry || !Object.hasOwn(backgroundModelTaskLabels, entry.task) || !entry.model || !entry.attemptedModel) return false;
+          const provider = settings.provider_registry?.[entry.provider];
+          return provider && !provider.officialAccount && !backgroundModelFailureKeys.has(backgroundModelFailureKey(entry));
+        });
+        if (!failure) return;
+        backgroundModelFailureKeys.add(backgroundModelFailureKey(failure));
+        const notice = document.createElement("aside");
+        notice.dataset.codexBackgroundModelFailure = "true";
+        notice.className = "codex-usage-hud-provider-migrate-surface";
+        notice.innerHTML = `
+          <div class="codex-usage-hud-provider-migrate-head">
+            <strong role="status">后台模型不可用</strong>
+            <button type="button" data-background-failure-close aria-label="关闭" title="关闭">×</button>
+          </div>
+          <div class="codex-usage-hud-provider-migrate-body">
+            ${escapeHtml(providerDisplayName(settings, failure.provider))}在${backgroundModelTaskLabels[failure.task]}时报告
+            <b>${escapeHtml(failure.attemptedModel)}</b> 不可用。
+            ${failure.model === failure.attemptedModel ? "" : `<div>原始模型 ${escapeHtml(failure.model)}</div>`}
+          </div>
+          <div class="codex-usage-hud-provider-migrate-actions">
+            <button type="button" data-background-failure-configure data-primary="true">配置替代模型</button>
+          </div>`;
+        const close = () => {
+          notice.remove();
+          backgroundModelFailureNotice = null;
+        };
+        notice.querySelector("[data-background-failure-close]").addEventListener("click", () => {
+          close();
+          syncBackgroundModelFailureNotice(failures);
+        });
+        notice.querySelector("[data-background-failure-configure]").addEventListener("click", () => {
+          close();
+          renderSettingsModal("settings");
+          openProviderConfigDialog(failure.provider, { backgroundFailure: failure });
+        });
+        backgroundModelFailureNotice = notice;
+        document.body.appendChild(notice);
+      }
+
+      function backgroundModelFailureKey({ provider, task, model, attemptedModel }) {
+        return JSON.stringify([provider, task, model, attemptedModel]);
+      }
+
+      function providerBackgroundMappings(layer) {
+        const state = providerBackgroundPickers.get(layer);
+        return Object.fromEntries(state?.mappings || []);
+      }
+
+      function syncProviderBackgroundPicker(layer) {
+        const state = providerBackgroundPickers.get(layer);
+        if (!state) return;
+        const { catalog, mappings, entry, list, failure } = state;
+        const provider = layer.querySelector('[data-provider-config-field="provider_id"]')?.value || layer.dataset?.providerConfigProvider || "";
+        entry.hidden = !failure && !catalog?.length && !mappings.size;
+        const sources = catalog?.length
+          ? [...new Set([...Object.keys(providerBackgroundModelLabels), ...mappings.keys()])]
+          : Array.from(mappings.keys());
+        const sourceModels = failure ? [failure.model, ...sources.filter((source) => source !== failure.model)] : sources;
+        list.innerHTML = sourceModels.map((source) => {
+          const target = mappings.get(source) || "";
+          const listed = catalog?.includes(source) === true;
+          const failed = failure?.model === source;
+          if (listed && !target && !failed) return "";
+          const models = [...new Set([target, ...(listed && !failed ? [] : catalog || [])])].filter((model) => model && model !== source);
+          const options = providerBackgroundOptions(models, provider);
+          const hint = failed ? `${backgroundModelTaskLabels[failure.task]} · ${failure.attemptedModel} 不可用`
+            : listed ? "目录已列出，可移除映射" : providerBackgroundModelLabels[source] || "";
+          return `<label class="codex-usage-hud-provider-background-model-row">
+            <span><b title="${escapeHtml(source)}">${escapeHtml(source)}</b><small title="${escapeHtml(hint)}">${escapeHtml(hint)}</small></span>
+            <select data-provider-background-model-source="${escapeHtml(source)}" aria-label="${escapeHtml(source)} 的替代模型">
+              <option value="">未设置</option>
+              ${options.map(({ model, price }) => `<option value="${escapeHtml(model)}"${model === target ? " selected" : ""}>${escapeHtml(model)} · ${price ? pricingShortPrice(price) : "无单价"}${catalog?.length && !catalog.includes(model) ? "（列表未列出）" : ""}</option>`).join("")}
+            </select>
+          </label>${failed ? `<input data-provider-background-manual aria-label="替代模型 ID" placeholder="输入替代模型 ID" value="${escapeHtml(target)}">` : ""}`;
+        }).join("");
+        state.note.textContent = failure && !catalog?.length ? "应用供应商设置后生效。"
+          : !catalog?.length ? "未获取模型列表，可以移除已有映射。"
+          : list.innerHTML ? "单价为美元 / 百万 token。应用供应商设置后生效。"
+          : "供应商列表已列出这些后台模型。";
+        state.heading.textContent = failure ? "后台模型不可用"
+          : catalog?.length && sourceModels.some((source) => !catalog.includes(source))
+          ? "列表未列出的后台模型" : "已有映射";
+      }
+
+      function bindProviderBackgroundPicker(layer, picker, initialMappings, failure) {
+        const entry = picker.querySelector('[data-provider-background-models-open=""]');
+        if (!entry) return null;
+        const models = picker.querySelector('[data-provider-models-view=""]');
+        const mappingsView = picker.querySelector('[data-provider-background-models-view=""]');
+        const back = mappingsView.querySelector('[data-provider-background-models-back=""]');
+        const done = mappingsView.querySelector('[data-provider-background-models-done=""]');
+        const list = mappingsView.querySelector('[data-provider-background-models-list=""]');
+        const state = {
+          entry, list, failure, catalog: null, mappings: new Map(Object.entries(initialMappings || {})),
+          note: mappingsView.querySelector('[data-provider-background-models-note=""]'),
+          heading: mappingsView.querySelector('[data-provider-background-models-heading=""]'),
+          show(open) {
+            models.hidden = open;
+            mappingsView.hidden = !open;
+          },
+        };
+        providerBackgroundPickers.set(layer, state);
+        entry.addEventListener("click", () => {
+          state.show(true);
+          back.focus();
+        });
+        const returnToModels = () => {
+          state.show(false);
+          entry.focus();
+        };
+        back.addEventListener("click", returnToModels);
+        done.addEventListener("click", returnToModels);
+        list.addEventListener("change", (event) => {
+          const source = event.target.getAttribute("data-provider-background-model-source");
+          if (!source) return;
+          if (event.target.value) state.mappings.set(source, event.target.value);
+          else state.mappings.delete(source);
+          if (source === failure?.model) {
+            const manual = list.querySelector("[data-provider-background-manual]");
+            if (manual) manual.value = event.target.value;
+          }
+          state.entry.hidden = !failure && !state.catalog?.length && !state.mappings.size;
+        });
+        list.addEventListener("input", (event) => {
+          if (!failure || !event.target.matches("[data-provider-background-manual]")) return;
+          const model = event.target.value.trim();
+          if (model) state.mappings.set(failure.model, model);
+          else state.mappings.delete(failure.model);
+        });
+        syncProviderBackgroundPicker(layer);
+        return state;
+      }
+
       function providerDesktopModelOptionsHtml(models, selected = []) {
         const chosen = Array.isArray(selected) ? selected : [selected];
         const values = [...new Set([...chosen, ...(models || [])].map((model) => String(model || "").trim()).filter(Boolean))];
@@ -12173,16 +12346,22 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const selected = providerDesktopModelSelectionValues(layer);
         list.innerHTML = providerDesktopModelOptionsHtml(models, selected);
         container.dataset.modelsLoaded = "true";
+        const background = providerBackgroundPickers.get(layer);
+        if (background) {
+          background.catalog = models.length ? [...new Set(models)] : null;
+          syncProviderBackgroundPicker(layer);
+        }
         syncProviderDesktopModelPicker(layer);
       }
 
-      function bindProviderDesktopModelPicker(layer) {
+      function bindProviderDesktopModelPicker(layer, initialMappings, backgroundFailure = null) {
         const picker = layer.querySelector('[data-provider-config-models=""]');
         if (!picker) return;
         const list = picker.querySelector('[data-provider-config-models-list=""]');
         const search = picker.querySelector('[data-provider-config-models-search=""]');
         const toggle = picker.querySelector('[data-provider-config-models-toggle=""]');
         const panel = picker.querySelector('[data-provider-config-models-panel=""]');
+        const background = bindProviderBackgroundPicker(layer, picker, initialMappings, backgroundFailure);
         list?.addEventListener("change", () => {
           syncProviderDesktopModelBadges(list);
           syncProviderDesktopModelPicker(layer);
@@ -12207,7 +12386,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         });
         panel?.addEventListener("toggle", (event) => {
           toggle?.setAttribute("aria-expanded", String(event.newState === "open"));
-          if (event.newState === "open") search?.focus();
+          if (event.newState === "open") {
+            if (background && !background.list.closest('[data-provider-background-models-view=""]').hidden) {
+              background.list.querySelector("select, input")?.focus();
+            } else search?.focus();
+          }
+          else background?.show(false);
         });
         panel?.addEventListener("keydown", (event) => {
           if (event.key !== "Escape" || !panel.matches(":popover-open")) return;
@@ -12217,11 +12401,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           toggle?.setAttribute("aria-expanded", "false");
           toggle?.focus();
         });
-        ["base_url", "api_key", "use_proxy", "proxy_port"].forEach((field) => {
+        ["base_url", "base_url_v1", "api_key", "use_proxy", "proxy_port", "section_text"].forEach((field) => {
           const node = layer.querySelector(`[data-provider-config-field="${field}"]`);
           const invalidateModels = () => {
             picker.dataset.modelsLoaded = "false";
             picker.dataset.modelsLoading = "false";
+            if (background) {
+              background.catalog = null;
+              background.show(false);
+              syncProviderBackgroundPicker(layer);
+            }
             if (pricingWorkflowState.providerModelsDialog === layer) {
               pricingWorkflowState.providerModelsFetching = false;
               pricingWorkflowState.providerModelsDialog = null;
@@ -12310,7 +12499,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         }
       }
 
-      function openProviderConfigDialog(provider = "", { isNew = false } = {}) {
+      function openProviderConfigDialog(provider = "", { isNew = false, backgroundFailure = null } = {}) {
         const dialog = settingsDialogRoot();
         if (!dialog) return;
         const settings = hudSettingsFromPayload();
@@ -12340,6 +12529,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           target.desktopModels = Array.isArray(registryEntry.desktopModels)
             ? registryEntry.desktopModels.map((model) => String(model || "").trim()).filter(Boolean)
             : [String(registryEntry.desktopModel || "").trim()].filter(Boolean);
+          target.backgroundModelMappings = registryEntry.backgroundModelMappings || target.backgroundModelMappings || {};
         }
         // 供应商显示名称：编辑时回显 config.toml 的 name 键，缺省与 Provider ID 一致；
         // 新增时留空并跟随 Provider ID 输入联动，保存时缺省同样回退为 Provider ID。
@@ -12421,15 +12611,32 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
                         <span data-provider-config-models-summary="" aria-live="polite"></span><span class="codex-usage-hud-provider-config-models-chevron" aria-hidden="true">⌄</span>
                       </button>
                       <div id="codex-usage-hud-provider-models-${version}" popover="auto" class="codex-usage-hud-provider-config-models-panel" data-provider-config-models-panel="">
-                        <div class="codex-usage-hud-provider-config-models-toolbar">
-                          <input type="search" data-provider-config-models-search="" placeholder="搜索模型" aria-label="搜索供应商模型" autocomplete="off">
-                          <button type="button" data-provider-config-models-refresh="" aria-label="刷新模型列表" title="重新检测连接并获取模型列表">↻</button>
-                          <button type="button" data-provider-config-models-select-all="">全选</button>
-                          <button type="button" data-provider-config-models-clear="">取消全选</button>
+                        <div data-provider-models-view="">
+                          <div class="codex-usage-hud-provider-config-models-toolbar">
+                            <input type="search" data-provider-config-models-search="" placeholder="搜索模型" aria-label="搜索供应商模型" autocomplete="off">
+                            <button type="button" data-provider-config-models-refresh="" aria-label="刷新模型列表" title="重新检测连接并获取模型列表">↻</button>
+                            <button type="button" data-provider-config-models-select-all="">全选</button>
+                            <button type="button" data-provider-config-models-clear="">取消全选</button>
+                          </div>
+                          <div class="codex-usage-hud-provider-config-models-list" data-provider-config-models-list="" role="group" aria-label="可添加的模型">${providerDesktopModelOptionsHtml([], providerDesktopModelSelection(target))}</div>
+                          <div class="codex-usage-hud-provider-config-models-empty" data-provider-config-models-empty="" role="status"></div>
+                          <div class="codex-usage-hud-provider-models-footer">
+                            <span class="codex-usage-hud-provider-config-models-note">列表中首个勾选项为默认模型。</span>
+                            <button type="button" data-provider-background-models-open="" hidden>后台模型映射</button>
+                          </div>
                         </div>
-                        <div class="codex-usage-hud-provider-config-models-list" data-provider-config-models-list="" role="group" aria-label="可添加的模型">${providerDesktopModelOptionsHtml([], providerDesktopModelSelection(target))}</div>
-                        <div class="codex-usage-hud-provider-config-models-empty" data-provider-config-models-empty="" role="status"></div>
-                        <div class="codex-usage-hud-provider-config-models-note">列表中首个勾选项为默认模型。</div>
+                        <div data-provider-background-models-view="" hidden>
+                          <div class="codex-usage-hud-provider-background-models-heading">
+                            <button type="button" data-provider-background-models-back="">‹ 供应商模型</button>
+                            <strong>后台模型映射</strong>
+                          </div>
+                          <div class="codex-usage-hud-provider-config-models-note" data-provider-background-models-heading=""></div>
+                          <div data-provider-background-models-list=""></div>
+                          <div class="codex-usage-hud-provider-models-footer">
+                            <span class="codex-usage-hud-provider-config-models-note" data-provider-background-models-note=""></span>
+                            <button type="button" data-provider-background-models-done="">完成</button>
+                          </div>
+                        </div>
                       </div>
                     </span>
                   </span>
@@ -12554,7 +12761,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           syncProviderSectionFromFields(layer);
         });
         sectionNode?.addEventListener("input", () => syncProviderFieldsFromSection(layer));
-        bindProviderDesktopModelPicker(layer);
+        bindProviderDesktopModelPicker(layer, target?.backgroundModelMappings, backgroundFailure);
+        if (backgroundFailure) {
+          providerBackgroundPickers.get(layer)?.show(true);
+          layer.querySelector('[data-provider-config-models-panel=""]')?.showPopover();
+          return;
+        }
         // 编辑时自动选中 API key 输入框，便于直接替换密钥；
         // 新增时聚焦 Base URL 方便输入地址。
         const apiKeyNode = layer.querySelector('[data-provider-config-field="api_key"]');
@@ -12690,6 +12902,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           proxyPort: String(proxyPort),
           desktopModel,
           desktopModels,
+          backgroundModelMappings: providerBackgroundMappings(layer),
           apiKey,
           isNew: isNew || existingCodex?.isNew === true,
           hasApiKey: !!apiKey || existingCodex?.hasApiKey === true,
@@ -15450,6 +15663,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             desktop_models: Array.isArray(draft.desktopModels)
               ? draft.desktopModels.map((model) => String(model || "").trim()).filter(Boolean)
               : [],
+            background_model_mappings: draft.backgroundModelMappings || {},
             is_new: draft.isNew === true,
           };
         });
@@ -17193,6 +17407,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             color: var(--text-primary, #f2f4f7);
             box-shadow: 0 22px 60px rgba(0, 0, 0, .42);
             animation: codexUsageHudCliQuickRise 180ms cubic-bezier(.2, .8, .2, 1) both;
+          }
+          [data-codex-background-model-failure="true"] {
+            position: fixed;
+            z-index: 2147483100;
+            right: 16px;
+            bottom: 72px;
+            overflow-wrap: anywhere;
           }
           .codex-usage-hud-provider-migrate-head {
             display: flex;
@@ -19047,6 +19268,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     }
 
     function dispose() {
+      backgroundModelFailureNotice?.remove();
       disposeCodexCliQuickLaunchMenu();
       stopSessionTransferElapsedTicker();
       return true;
@@ -19056,6 +19278,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       install,
       apply,
       dispose,
+      syncBackgroundModelFailureNotice,
       settingsChromeMarkup,
       loadPersistedSupportImages,
       persistSupportImages,
@@ -25712,6 +25935,61 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-provider-config-fetch-status:empty { display: none; }
           #${rootId} .codex-usage-hud-provider-config-models-note { padding: 6px 5px 0; }
           #${rootId} .codex-usage-hud-provider-config-models-empty { padding: 8px 5px; }
+          #${rootId} .codex-usage-hud-provider-config-models-panel [hidden] { display: none; }
+          #${rootId} .codex-usage-hud-provider-models-footer,
+          #${rootId} .codex-usage-hud-provider-background-models-heading {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 4px 5px 0;
+          }
+          #${rootId} .codex-usage-hud-provider-background-models-heading {
+            padding-bottom: 7px;
+            border-bottom: 1px solid var(--codex-usage-hud-border, #47494f);
+          }
+          #${rootId} .codex-usage-hud-provider-models-footer .codex-usage-hud-provider-config-models-note { padding: 0; }
+          #${rootId} .codex-usage-hud-provider-models-footer button,
+          #${rootId} .codex-usage-hud-provider-background-models-heading button {
+            border: 0;
+            padding: 4px 0;
+            background: transparent;
+            color: var(--codex-usage-hud-accent, #f3d27a);
+            font: inherit;
+            white-space: nowrap;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-provider-config-apikey .codex-usage-hud-provider-background-model-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            align-items: center;
+            gap: 10px;
+            padding: 7px 5px;
+            border-bottom: 1px solid var(--codex-usage-hud-border, #47494f);
+          }
+          #${rootId} .codex-usage-hud-provider-background-model-row b,
+          #${rootId} .codex-usage-hud-provider-background-model-row small {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          #${rootId} .codex-usage-hud-provider-background-model-row small {
+            margin-top: 3px;
+            color: var(--codex-usage-hud-muted, #8492a6);
+            font-weight: normal;
+          }
+          #${rootId} .codex-usage-hud-provider-background-model-row select {
+            box-sizing: border-box;
+            min-width: 0;
+            width: 100%;
+            padding: 5px;
+            border: 1px solid var(--codex-usage-hud-border, #47494f);
+            border-radius: 4px;
+            background: var(--codex-usage-hud-input, #17181a);
+            color: inherit;
+            font: inherit;
+            color-scheme: dark;
+          }
           #${rootId} .codex-usage-hud-provider-config-fetch-status {
             min-height: 14px;
             color: var(--codex-usage-hud-muted, #8492a6);
@@ -34068,7 +34346,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       applyOverlayPayload(root, { ...(payload || {}), ...(domains.overlay || {}) });
     }
     if ("backgroundUsage" in domains) {
-      backgroundUsageDomain.apply(root, { ...(payload || {}), ...(domains.backgroundUsage || {}) });
+      const backgroundPayload = { ...(payload || {}), ...(domains.backgroundUsage || {}) };
+      backgroundUsageDomain.apply(root, backgroundPayload);
+      settingsShellDomain.syncBackgroundModelFailureNotice?.(backgroundPayload.backgroundUsageNotification?.modelFailures);
     }
     if ("diagnostics" in domains) {
       diagnosticsDomain.apply(root, { ...(payload || {}), ...(domains.diagnostics || {}) });

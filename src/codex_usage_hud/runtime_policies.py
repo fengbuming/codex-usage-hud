@@ -22,6 +22,7 @@ RUNTIME_REFRESH_EVENTS = frozenset(
         "renderer_theme_changed",
         "session_snapshot_hydrated",
         "background_usage_changed",
+        "provider_background_failure_changed",
         "usage_insights_changed",
         "usage_cache_hydrated",
         "session_cleanup_changed",

@@ -21,9 +21,14 @@ def with_websocket_setting(body: str, value: bool | None, newline: str) -> str:
     return f"supports_websockets = {str(value).lower()}" + newline + body
 
 
-def gateway_http_transport(body: str, metadata: dict, newline: str) -> str:
-    metadata.setdefault("gateway_websockets", config._parse_toml_mapping(body, strict=True).get("supports_websockets"))
-    return with_websocket_setting(body, False, newline)
+def provider_http_transport(body: str, metadata: dict, newline: str) -> str:
+    # Both features rewrite HTTP bodies. Keep the original setting until both are off.
+    if metadata.get("gateway") or metadata.get("background_model_mappings"):
+        metadata.setdefault("gateway_websockets", config._parse_toml_mapping(body, strict=True).get("supports_websockets"))
+        return with_websocket_setting(body, False, newline)
+    if "gateway_websockets" in metadata:
+        return with_websocket_setting(body, metadata.pop("gateway_websockets"), newline)
+    return body
 
 
 def _provider_prefix(provider: str):

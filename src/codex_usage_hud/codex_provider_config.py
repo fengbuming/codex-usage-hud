@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ctypes
 import json
 import os
@@ -74,6 +74,7 @@ class CodexProviderDefinition:
     proxy_port: int = 7897
     desktop_model: str = ""
     desktop_models: tuple[str, ...] = ()
+    background_model_mappings: Mapping[str, str] = field(default_factory=dict)
 
 
 def default_codex_config_path() -> Path:
@@ -502,6 +503,23 @@ def _provider_desktop_model(section: str) -> str:
     return models[0] if models else ""
 
 
+def _background_model_mappings(value: object, *, strict: bool = False) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        if strict:
+            raise ValueError("后台模型映射必须包含原始和替代模型 ID。")
+        return {}
+    mappings = {}
+    for source, target in value.items():
+        if any(not isinstance(model, str) or not model.strip()
+               or any(ord(char) < 32 for char in model) for model in (source, target)):
+            if strict:
+                raise ValueError("后台模型映射包含无效的模型 ID。")
+            continue
+        if source.strip() != target.strip():
+            mappings[source.strip()] = target.strip()
+    return mappings
+
+
 def _desktop_native_model(text: str) -> dict[str, object]:
     parsed = _parse_toml_mapping(text)
     first_table = TOML_TABLE_HEADER_PATTERN.search(text)
@@ -779,6 +797,7 @@ def read_provider_definitions(
             proxy_port=int(metadata.get("port", 7897)),
             desktop_model=_provider_desktop_model(section_text),
             desktop_models=_provider_desktop_models(section_text),
+            background_model_mappings=_background_model_mappings(metadata.get("background_model_mappings")),
         )
     return result
 
@@ -1066,24 +1085,31 @@ def save_provider_configs(
             })
 
         existing_proxy = proxy_metadata(_provider_section_text(original_text, provider_id))
-        if "use_proxy" in update or existing_proxy or active_gateway:
+        mapping_update = "background_model_mappings" in update
+        if "use_proxy" in update or existing_proxy or active_gateway or mapping_update:
             section = _section_range(candidate_text, provider_id)
             newline = _preferred_newline(candidate_text)
             proxy_options = (
                 {"enabled": update["use_proxy"] is True, "port": update.get("proxy_port", 7897)}
                 if "use_proxy" in update else {}
             )
+            if mapping_update:
+                mappings = _background_model_mappings(update["background_model_mappings"], strict=True)
+                if mappings and _parse_toml_mapping(section[2], strict=True).get("wire_api", "responses") != "responses":
+                    raise ValueError("后台模型映射需要 Responses API。")
+                if mappings or "background_model_mappings" in existing_proxy:
+                    proxy_options["background_model_mappings"] = mappings
             metadata = updated_proxy_metadata(
                 existing_proxy, base_url=base_url,
                 model=model_for_route, models=models_for_route, **proxy_options,
             )
             if active_gateway:
-                from .provider_gateway_config import gateway_http_transport
-
                 metadata["gateway"] = True
-                section = (section[0], section[1], gateway_http_transport(section[2], metadata, newline))
+            from .provider_gateway_config import provider_http_transport
+
+            section_body = provider_http_transport(section[2], metadata, newline)
             body = _set_quoted_value(
-                section[2],
+                section_body,
                 "base_url",
                 provider_proxy_relay.config_base_url(metadata, path),
                 newline,

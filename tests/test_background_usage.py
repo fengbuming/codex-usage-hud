@@ -921,9 +921,11 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             _create_logs(
                 logs_path,
                 [
-                    (1, base_ts + 8, "feedback_tags", "codex_feedback",
+                    (1, base_ts + 7, "codex_core::session::handlers", "codex_core::session::handlers",
+                     'operation="turn_input"', worker_id, WORKER_PROCESS),
+                    (2, base_ts + 8, "feedback_tags", "codex_feedback",
                      _feedback_body(worker_id, "gpt-test", workdir), worker_id, WORKER_PROCESS),
-                    (2, base_ts + 9, "codex_core::session::turn", "codex_core::session::turn",
+                    (3, base_ts + 9, "codex_core::session::turn", "codex_core::session::turn",
                      _turn_body(worker_id, "gpt-test", 30, 20), worker_id, WORKER_PROCESS),
                 ],
             )
@@ -940,6 +942,9 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             scanner.scan()
             self.assertEqual(store.session_records(session_id), {})
             store.record_source_evidence(worker_id, "title_description")
+            scanner.scan()
+            self.assertEqual(store.session_records(session_id), {})
+            store.record_source_evidence(worker_id, "title_description", evidence_source="provider_turn_metadata")
             self.assertTrue(scanner.scan().content_changed)
             records = store.session_records(session_id)["records"]
             self.assertEqual(records[0]["eventId"], worker_id)

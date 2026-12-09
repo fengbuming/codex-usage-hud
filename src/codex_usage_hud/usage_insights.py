@@ -1010,6 +1010,7 @@ def _provider_registry_payload(context: object) -> dict[str, object]:
             "proxyPort": int(getattr(entry, "proxy_port", 7897)),
             "desktopModel": str(getattr(entry, "desktop_model", "") or ""),
             "desktopModels": list(getattr(entry, "desktop_models", ()) or ()),
+            "backgroundModelMappings": dict(getattr(entry, "background_model_mappings", {}) or {}),
             "envKey": env_key,
             "officialAccount": official_account,
             "requiresOpenaiAuth": bool(getattr(entry, "requires_openai_auth", False)),

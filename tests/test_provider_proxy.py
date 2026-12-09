@@ -1,4 +1,5 @@
 from contextlib import closing
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import http.client
 import json
@@ -53,6 +54,14 @@ def test_background_evidence_reads_structured_header_and_body_without_prompt():
     ) == (thread_id, "title_description", "", kind)
     assert _source_evidence_from_request(
         {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "thread_title"})},
+        b"{}",
+    ) is None
+    assert _source_evidence_from_request(
+        {"X-OpenAI-Subagent": "thread_title", "X-Codex-Thread-Id": thread_id},
+        b"{}",
+    ) == (thread_id, "title_description", "", kind)
+    assert _source_evidence_from_request(
+        {"X-OpenAI-Subagent": "thread_title", "X-Codex-Turn-Metadata": '{"thread_source":"user"}'},
         b"{}",
     ) is None
     assert _source_evidence_from_request(
@@ -443,6 +452,20 @@ def upstream():
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             calls.append((self.path, self.headers.get("Authorization"), body))
+            if self.path.startswith("/model-error/"):
+                mode = self.path.split("/")[2]
+                error = {"code": "rate_limit_exceeded" if mode == "limit" else "model_not_found"}
+                event = {"type": "response.failed", "response": {"error": error}}
+                payload = (
+                    b"data: " + json.dumps(event).encode() + b"\n\n"
+                    if mode == "sse" else json.dumps({"error": error}).encode()
+                )
+                self.send_response({"limit": 429, "sse": 200}.get(mode, 404))
+                self.send_header("Content-Type", "text/event-stream" if mode == "sse" else "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if self.path.endswith("upstream-502"):
                 error_body = b'{"error":{"message":"upstream overloaded","type":"server_error"}}'
                 self.send_response(502, "Upstream Busy")
@@ -675,6 +698,109 @@ def test_relay_rewrites_unknown_model_in_responses_request(relay, upstream, tmp_
     response.read()
     client.close()
     assert json.loads(calls[-1][2]) == {"model": expected, "stream": True}
+
+
+def test_background_mappings_use_only_structured_sources_and_take_precedence(relay, upstream, tmp_path):
+    server, calls, _, release = upstream
+    release.set()
+    endpoint = urlsplit(relay.route({
+        "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+        "model": "chat-default",
+        "models": ["chat-default", "gpt-6-luna"],
+        "background_model_mappings": {"gpt-6-luna": "other-luna"},
+    }, tmp_path / "config.toml"))
+
+    def send(headers=None, fields=None, *, compact=False, compress=False):
+        headers = dict(headers or {})
+        payload = json.dumps({"model": "gpt-6-luna", "stream": True, **(fields or {})}).encode()
+        if compress:
+            headers["Content-Encoding"] = "gzip"
+            payload = gzip.compress(payload)
+        with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=3)) as client:
+            client.request("POST", endpoint.path + "/responses" + ("/compact" if compact else ""),
+                           payload, headers)
+            response = client.getresponse()
+            assert response.status == 200
+            response.read()
+        return calls[-1]
+
+    title = {"X-OpenAI-Subagent": "thread_title"}
+    extraction = {"client_metadata": {"x-codex-turn-metadata": '{"request_kind":"memory"}'}}
+    assert json.loads(send(title)[2])["model"] == "other-luna"
+    _, _, forwarded = send(fields=extraction, compress=True)
+    assert json.loads(forwarded) == {"model": "other-luna", "stream": True, **extraction}
+    assert json.loads(send()[2])["model"] == "gpt-6-luna"
+    assert json.loads(send(title, compact=True)[2])["model"] == "gpt-6-luna"
+    assert json.loads(send(title, {"generate": False})[2])["model"] == "gpt-6-luna"
+    assert json.loads(send({"X-OpenAI-Subagent": "guardian"})[2])["model"] == "gpt-6-luna"
+    conflict = {**title, "X-Codex-Turn-Metadata": '{"thread_source":"user"}'}
+    assert json.loads(send(conflict)[2])["model"] == "gpt-6-luna"
+
+
+@pytest.mark.parametrize("mode, source, expected", [
+    ("http", "thread_title", True),
+    ("sse", "thread_description", True),
+    ("http", "user", False),
+    ("limit", "thread_title", False),
+])
+def test_background_failure_notices_require_explicit_upstream_model_error(
+    relay, upstream, tmp_path, monkeypatch, mode, source, expected,
+):
+    from codex_usage_hud import provider_background_failures as notices
+
+    failure_path = tmp_path / "notices.sqlite3"
+    monkeypatch.setattr(notices, "background_failure_path", lambda: failure_path)
+    server, calls, _, _ = upstream
+    url = urlsplit(relay.route({
+        "base_url": f"http://127.0.0.1:{server.server_port}/model-error/{mode}/v1",
+        "provider": "demo",
+        "background_model_mappings": {"gpt-6-luna": "substitute"},
+    }, tmp_path / "config.toml"))
+    with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=3)) as client:
+        client.request("POST", url.path + "/responses", b'{"model":"gpt-6-luna"}', {
+            "X-Codex-Turn-Metadata": json.dumps({"thread_source": source, "request_kind": "turn"}),
+        })
+        response = client.getresponse()
+        assert response.status == {"limit": 429, "sse": 200}.get(mode, 404)
+        assert b"error" in response.read()
+    failures = notices.recent_background_failures(failure_path)
+    assert failures == ([{
+        "provider": "demo", "task": source, "model": "gpt-6-luna", "attemptedModel": "substitute",
+    }] if expected else [])
+    assert json.loads(calls[-1][2])["model"] == ("gpt-6-luna" if source == "user" else "substitute")
+
+
+def test_save_and_remove_background_mapping_preserves_committed_route(relay, tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    base = "https://demo.example/v1"
+    path.write_text(f'model_provider = "demo"\n[model_providers.demo]\nbase_url = "{base}"\n'
+                    'wire_api = "responses"\nenv_key = "DEMO_KEY"\nsupports_websockets = true\n',
+                    encoding="utf-8")
+    monkeypatch.setattr(config, "provider_proxy_relay", relay)
+    monkeypatch.setattr(config, "_user_environment_value", lambda _name: "test-only")
+    update = {"provider_id": "demo", "base_url": base, "env_key": "DEMO_KEY", "use_proxy": False}
+    mappings = {"gpt-6-luna": "other-luna"}
+    config.save_provider_configs({**update, "background_model_mappings": mappings}, config_path=path)
+    definition = config.read_provider_definitions(path)["demo"]
+    metadata = proxy_metadata(definition.section_text)
+    entry = config._parse_toml_mapping(path.read_text())["model_providers"]["demo"]
+    assert entry["supports_websockets"] is False
+    assert entry["base_url"].startswith("http://127.0.0.1:")
+    assert definition.background_model_mappings == mappings
+    assert definition.use_proxy is False
+    assert relay.routes[metadata["token"]]["background_model_mappings"] == mappings
+
+    config.save_provider_configs(update, config_path=path)
+    assert config.read_provider_definitions(path)["demo"].background_model_mappings == mappings
+    config.save_provider_configs({**update, "background_model_mappings": {}}, config_path=path)
+    definition = config.read_provider_definitions(path)["demo"]
+    entry = config._parse_toml_mapping(path.read_text())["model_providers"]["demo"]
+    assert entry["base_url"] == base
+    assert entry["supports_websockets"] is True
+    assert not definition.background_model_mappings
+    assert proxy_metadata(definition.section_text)["previous_routes"][-1]["background_model_mappings"] == mappings
+
+
 def test_websocket_handshake_and_bidirectional_frames(relay, upstream, tmp_path):
     server = upstream[0]
     endpoint = urlsplit(relay.route({"base_url": f"http://127.0.0.1:{server.server_port}/v1",
