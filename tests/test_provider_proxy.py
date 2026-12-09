@@ -1,3 +1,4 @@
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import http.client
 import json
@@ -17,9 +18,51 @@ from codex_usage_hud.provider_proxy import (
     DetachedProviderProxyRelay,
     ProviderProxyRelay,
     _rewrite_model,
+    _source_evidence_from_request,
     proxy_metadata,
     proxy_route_required,
 )
+from codex_usage_hud.request_body import BodyFiles
+
+
+def test_background_evidence_reads_structured_header_and_body_without_prompt():
+    thread_id = "01a1870b-7d0e-7c81-a578-6625e4a23103"
+    turn_id = "01a1870b-7d0e-7c81-a578-6625e4a23104"
+    kind = "provider_turn_metadata"
+    metadata = {
+        "request_kind": "memory",
+        "thread_source": "memory_consolidation",
+        "turn_id": turn_id,
+    }
+    payload = json.dumps({
+        "client_metadata": {"thread_id": thread_id, "x-codex-turn-metadata": json.dumps(metadata)},
+    }).encode()
+    with closing(BodyFiles()) as bodies:
+        body = bodies.new()
+        body.write(payload)
+        assert _source_evidence_from_request({}, body) == (
+            thread_id, "memory_extraction", turn_id, kind,
+        )
+    assert _source_evidence_from_request(
+        {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "memory_consolidation", "thread_id": thread_id})},
+        b"{}",
+    ) == (thread_id, "memory_consolidation", "", kind)
+    assert _source_evidence_from_request(
+        {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "thread_title", "thread_id": thread_id})},
+        b"{}",
+    ) == (thread_id, "title_description", "", kind)
+    assert _source_evidence_from_request(
+        {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "thread_title"})},
+        b"{}",
+    ) is None
+    assert _source_evidence_from_request(
+        {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "user", "turn_id": turn_id})},
+        payload,
+    ) is None
+    assert _source_evidence_from_request(
+        {"X-Codex-Thread-Id": "01a1870b-7d0e-7c81-a578-6625e4a23105"},
+        payload,
+    ) is None
 
 
 @pytest.fixture
@@ -84,20 +127,23 @@ def test_detached_relay_pushes_source_evidence_and_rejects_control_without_token
     received = []
     evidence_ready = Event()
 
-    def evidence(thread_id, feature_key):
-        received.append((thread_id, feature_key))
+    def evidence(*fields):
+        received.append(fields)
         evidence_ready.set()
 
     detached_relay.add_source_evidence_listener(evidence)
     endpoint = urlsplit(detached_relay.route({"base_url": f"http://127.0.0.1:{server.server_port}/v1"}, tmp_path / "config.toml"))
     client = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=3)
-    body = json.dumps({"instructions": "Memory Writing Agent: Phase 2 (Consolidation)"})
-    client.request("POST", endpoint.path + "/responses", body, {
-        "x-codex-turn-metadata": json.dumps({"thread_id": "01a1870b-7d0e-7c81-a578-6625e4a23103"}),
-    })
+    thread_id = "01a1870b-7d0e-7c81-a578-6625e4a23103"
+    turn_id = "01a1870b-7d0e-7c81-a578-6625e4a23104"
+    body = json.dumps({"client_metadata": {
+        "thread_id": thread_id,
+        "x-codex-turn-metadata": json.dumps({"request_kind": "memory", "turn_id": turn_id}),
+    }})
+    client.request("POST", endpoint.path + "/responses", body)
     response = client.getresponse()
     assert evidence_ready.wait(2)
-    assert received == [("01a1870b-7d0e-7c81-a578-6625e4a23103", "memory_consolidation")]
+    assert received == [(thread_id, "memory_extraction", turn_id, "provider_turn_metadata")]
     release.set()
     response.read()
     client.close()

@@ -25,8 +25,9 @@ DEFAULT_IMPORT_DAYS = 30
 DEFAULT_GRACE_SECONDS = 8.0
 UNKNOWN_FEATURE_KEY = "unknown"
 UNKNOWN_FEATURE_LABEL = "未知后台任务"
-BACKGROUND_USAGE_SCHEMA_VERSION = 4
+BACKGROUND_USAGE_SCHEMA_VERSION = 5
 PROVIDER_PROMPT_EVIDENCE_SOURCE = "provider_prompt_signature"
+PROVIDER_METADATA_EVIDENCE_SOURCE = "provider_turn_metadata"
 REQUEST_SPLIT_REPAIR_METADATA_KEY = "request_split_repair_v1"
 TITLE_DESCRIPTION_FEATURE_KEY = "title_description"
 TASK_CATCH_UP_FEATURE_KEY = "task_catch_up"
@@ -47,6 +48,7 @@ INFERRED_TITLE_ASSOCIATION = "title_generation_window"
 SESSION_BACKGROUND_RECORD_LIMIT = 20
 
 BACKGROUND_FEATURE_LABELS = {
+    "memory_extraction": "记忆提取",
     "memory_consolidation": "记忆整理",
     "context_suggestions": "上下文建议",
     "suggestion_safety": "建议安全检查",
@@ -69,6 +71,7 @@ BACKGROUND_FEATURE_LABELS = {
 # task_catch_up: 无公开官方界面名，按官方 prompt 的 "brief catch-up"
 #   命名；官方 Long-running work 文档将对应用户动作称为 status recap。
 BACKGROUND_FEATURE_EN_LABELS = {
+    "memory_extraction": "Memory extraction",
     "memory_consolidation": "Memory consolidation",
     "context_suggestions": "Context-aware suggestions",
     "suggestion_safety": "Ambient suggestion safety",
@@ -81,6 +84,7 @@ BACKGROUND_FEATURE_EN_LABELS = {
 # 依据：Codex 官方文档（Settings 的 Memories / Suggested prompts 章节）与
 # 官方源码/逆向出的官方指令原文。
 BACKGROUND_FEATURE_PURPOSES = {
+    "memory_extraction": "从单条会话提取供后续使用的本地记忆素材",
     "memory_consolidation": (
         "在启动时提取记忆并落盘整合，让 ChatGPT 把过往对话中有用的上下文"
         "带入未来的工作"
@@ -108,6 +112,7 @@ BACKGROUND_FEATURE_PURPOSES = {
 _PROMPT_MARKER = 'Text { text: '
 _MODEL_RE = re.compile(r"\bmodel=([^\s}:]+)")
 _TOTAL_TOKENS_RE = re.compile(r"\btotal_usage_tokens=(\d+)")
+_TURN_ID_RE = re.compile(r'(?<![\w.])(?:turn_id|turn\.id)="?([0-9a-fA-F-]{36})(?![\w-])')
 _ESTIMATED_TOKENS_RE = re.compile(
     r"\bestimated_token_count=(?:Some\()?([0-9]+)"
 )
@@ -136,6 +141,7 @@ class BackgroundRequestEvidence:
     total_tokens: int
     # None means Codex omitted the input estimate for this row.
     estimated_input_tokens: int | None
+    turn_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -218,6 +224,10 @@ def classify_background_request_body(body: object) -> BackgroundFeature:
     except (json.JSONDecodeError, TypeError, ValueError):
         return BackgroundFeature(UNKNOWN_FEATURE_KEY, UNKNOWN_FEATURE_LABEL, "")
 
+    return classify_background_payload(payload)
+
+
+def classify_background_payload(payload: object) -> BackgroundFeature:
     text_values: list[str] = []
 
     def collect(value: object) -> None:
@@ -332,12 +342,14 @@ def decode_request_evidence(
             estimated_input = None
     model_match = _MODEL_RE.search(text)
     model = str(model_match.group(1) if model_match else "").strip()
+    turn_ids = {value.lower() for value in _TURN_ID_RE.findall(text) if _UUID_RE.fullmatch(value)}
     return BackgroundRequestEvidence(
         source_log_id=log_id,
         occurred_at=timestamp,
         model=model,
         total_tokens=total_tokens,
         estimated_input_tokens=estimated_input,
+        turn_id=next(iter(turn_ids)) if len(turn_ids) == 1 else "",
     )
 
 
@@ -576,6 +588,11 @@ class BackgroundUsageStore:
                     evidence_source TEXT NOT NULL,
                     observed_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS background_turn_source_evidence (
+                    turn_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    feature_key TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS background_events (
                     event_id TEXT PRIMARY KEY,
                     thread_id TEXT NOT NULL UNIQUE,
@@ -603,6 +620,7 @@ class BackgroundUsageStore:
                     event_id TEXT NOT NULL,
                     source_log_id INTEGER NOT NULL UNIQUE,
                     occurred_at INTEGER NOT NULL,
+                    turn_id TEXT NOT NULL DEFAULT '',
                     model TEXT NOT NULL DEFAULT '',
                     endpoint TEXT NOT NULL DEFAULT '',
                     total_tokens INTEGER NOT NULL,
@@ -664,7 +682,6 @@ class BackgroundUsageStore:
                     ON background_source_evidence(feature_key, observed_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_background_recalculations_time
                     ON background_recalculations(recalculated_at DESC);
-                INSERT OR IGNORE INTO metadata(key, value) VALUES('schema_version', '4');
                 INSERT OR IGNORE INTO metadata(key, value) VALUES('revision', '0');
                 """
             )
@@ -686,6 +703,14 @@ class BackgroundUsageStore:
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(background_requests)")
             }
+            if "turn_id" not in request_columns:
+                connection.execute(
+                    "ALTER TABLE background_requests ADD COLUMN turn_id TEXT NOT NULL DEFAULT ''"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_background_requests_turn "
+                "ON background_requests(turn_id) WHERE turn_id<>''"
+            )
             if "price_status" not in request_columns:
                 connection.execute(
                     "ALTER TABLE background_requests "
@@ -774,17 +799,40 @@ class BackgroundUsageStore:
         feature_key: object,
         *,
         observed_at: int | None = None,
+        turn_id: str = "",
+        evidence_source: str = "",
     ) -> bool:
         normalized_thread = valid_background_event_id(thread_id).lower()
         normalized_feature = str(feature_key or "").strip()
+        source = evidence_source or PROVIDER_PROMPT_EVIDENCE_SOURCE
+        normalized_turn = valid_background_event_id(turn_id).lower()
         if (
-            not normalized_thread
-            or normalized_feature not in BACKGROUND_FEATURE_LABELS
+            normalized_feature not in BACKGROUND_FEATURE_LABELS
             or normalized_feature == UNKNOWN_FEATURE_KEY
+            or source not in {PROVIDER_PROMPT_EVIDENCE_SOURCE, PROVIDER_METADATA_EVIDENCE_SOURCE}
+            or (turn_id and (not normalized_turn or source != PROVIDER_METADATA_EVIDENCE_SOURCE))
+            or (normalized_feature == "memory_extraction" and not normalized_turn)
+            or (not normalized_turn and not normalized_thread)
         ):
             return False
         timestamp = max(0, int(observed_at if observed_at is not None else time.time()))
         with closing(self._connect()) as connection, connection:
+            if normalized_turn:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO background_turn_source_evidence(turn_id, thread_id, feature_key)
+                    VALUES(?, ?, ?)
+                    ON CONFLICT(turn_id) DO UPDATE SET feature_key=CASE
+                        WHEN feature_key<>excluded.feature_key OR
+                             (thread_id<>'' AND excluded.thread_id<>'' AND thread_id<>excluded.thread_id)
+                        THEN '' ELSE feature_key END,
+                        thread_id=COALESCE(NULLIF(thread_id, ''), excluded.thread_id)
+                    WHERE feature_key<>'' AND (feature_key<>excluded.feature_key OR
+                        (excluded.thread_id<>'' AND thread_id<>excluded.thread_id))
+                    """,
+                    (normalized_turn, normalized_thread, normalized_feature),
+                )
+                return cursor.rowcount > 0
             existing = connection.execute(
                 "SELECT feature_key, evidence_source FROM background_source_evidence WHERE thread_id=?",
                 (normalized_thread,),
@@ -792,11 +840,13 @@ class BackgroundUsageStore:
             if existing is not None:
                 if str(existing["evidence_source"] or "") == "conflict":
                     return False
-                if (
-                    str(existing["feature_key"] or "") == normalized_feature
-                    and str(existing["evidence_source"] or "")
-                    == PROVIDER_PROMPT_EVIDENCE_SOURCE
-                ):
+                if existing["feature_key"] == normalized_feature:
+                    if source == PROVIDER_METADATA_EVIDENCE_SOURCE and existing["evidence_source"] != source:
+                        connection.execute(
+                            "UPDATE background_source_evidence SET evidence_source=?, observed_at=? WHERE thread_id=?",
+                            (source, timestamp, normalized_thread),
+                        )
+                        return True
                     return False
                 connection.execute(
                     "UPDATE background_source_evidence SET feature_key='', evidence_source='conflict', observed_at=? WHERE thread_id=?",
@@ -812,7 +862,7 @@ class BackgroundUsageStore:
                 (
                     normalized_thread,
                     normalized_feature,
-                    PROVIDER_PROMPT_EVIDENCE_SOURCE,
+                    source,
                     timestamp,
                 ),
             )
@@ -1872,17 +1922,18 @@ class BackgroundUsageScanner:
         connection.execute(
             """
             INSERT INTO background_requests(
-                request_id, event_id, source_log_id, occurred_at, model, endpoint,
+                request_id, event_id, source_log_id, occurred_at, turn_id, model, endpoint,
                 total_tokens, estimated_input_tokens, estimated_cached_tokens,
                 estimated_output_tokens, estimated_cost_usd, price_snapshot_json,
                 price_status, price_version_id
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 f"log:{request.source_log_id}",
                 event_id,
                 request.source_log_id,
                 request.occurred_at,
+                request.turn_id,
                 request.model,
                 endpoint,
                 request.total_tokens,
@@ -2108,7 +2159,7 @@ class BackgroundUsageScanner:
                 "SELECT process_uuid, app_evidence FROM process_evidence"
             )
         }
-        source_features: dict[str, str] = {}
+        source_features: dict[str, tuple[str, str]] = {}
         source_conflicts: set[str] = set()
         for source_row in connection.execute(
             "SELECT thread_id, feature_key, evidence_source FROM background_source_evidence"
@@ -2116,24 +2167,59 @@ class BackgroundUsageScanner:
             source_thread = str(source_row["thread_id"] or "")
             source_kind = str(source_row["evidence_source"] or "")
             if source_kind == "conflict":
-                source_conflicts.add(source_thread)
-            elif source_kind == PROVIDER_PROMPT_EVIDENCE_SOURCE:
-                source_features[source_thread] = str(source_row["feature_key"] or "")
+                source_conflicts.add(source_thread.lower())
+            elif source_kind in {PROVIDER_PROMPT_EVIDENCE_SOURCE, PROVIDER_METADATA_EVIDENCE_SOURCE}:
+                source_features[source_thread.lower()] = (
+                    str(source_row["feature_key"] or ""), source_kind,
+                )
+        turn_features = {}
+        turn_conflicts = set()
+        for matched in connection.execute(
+            """
+            WITH matched_events AS (
+                SELECT DISTINCT r.event_id
+                FROM background_turn_source_evidence s
+                JOIN background_requests r ON r.turn_id=s.turn_id AND r.turn_id<>''
+            )
+            SELECT r.event_id, MIN(s.feature_key) AS feature,
+                   COUNT(*) AS requests, COUNT(NULLIF(s.feature_key, '')) AS matched,
+                   COUNT(DISTINCT NULLIF(s.feature_key, '')) AS features,
+                   SUM(CASE WHEN s.feature_key='' OR (s.thread_id<>'' AND lower(e.thread_id)<>s.thread_id)
+                            THEN 1 ELSE 0 END) AS conflicts
+            FROM matched_events m
+            JOIN background_requests r ON r.event_id=m.event_id
+            JOIN background_events e ON e.event_id=r.event_id
+            LEFT JOIN background_turn_source_evidence s ON s.turn_id=r.turn_id AND r.turn_id<>''
+            GROUP BY r.event_id
+            """
+        ):
+            if matched["conflicts"] or matched["features"] > 1:
+                turn_conflicts.add(matched["event_id"])
+            elif matched["requests"] == matched["matched"]:
+                turn_features[matched["event_id"]] = matched["feature"]
         for row in rows:
             thread_id = str(row["thread_id"])
+            event_id = str(row["event_id"])
             current_state = str(row["classification_state"] or "pending")
             current_attribution = str(row["app_attribution"] or "")
             feature_key = str(row["feature_key"] or UNKNOWN_FEATURE_KEY)
             prompt = str(row["prompt"] or "")
-            feature_attribution = (
-                PROVIDER_PROMPT_EVIDENCE_SOURCE
-                if source_features.get(thread_id) == feature_key
-                else "feature_signature"
+            provider_key, provider_source = source_features.get(thread_id.lower(), ("", ""))
+            turn_key = turn_features.get(event_id, "")
+            provider_conflict = (
+                thread_id.lower() in source_conflicts
+                or event_id in turn_conflicts
+                or bool(turn_key and provider_key and turn_key != provider_key)
             )
+            if provider_conflict:
+                provider_key, provider_source = "", ""
+            elif turn_key:
+                provider_key, provider_source = turn_key, PROVIDER_METADATA_EVIDENCE_SOURCE
+            feature_attribution = provider_source if provider_key == feature_key else "feature_signature"
             direct_feature = classify_background_feature(prompt) if prompt else None
             if (
-                thread_id in source_conflicts
-                and current_attribution == PROVIDER_PROMPT_EVIDENCE_SOURCE
+                current_attribution in {PROVIDER_PROMPT_EVIDENCE_SOURCE, PROVIDER_METADATA_EVIDENCE_SOURCE}
+                and provider_key != feature_key
                 and (direct_feature is None or direct_feature.key == UNKNOWN_FEATURE_KEY)
             ):
                 feature_key = UNKNOWN_FEATURE_KEY
@@ -2147,17 +2233,16 @@ class BackgroundUsageScanner:
                     UNKNOWN_FEATURE_KEY, UNKNOWN_FEATURE_LABEL, ""
                 )
                 if repaired_feature.key == UNKNOWN_FEATURE_KEY:
-                    source_feature_key = source_features.get(thread_id, "")
                     if (
-                        source_feature_key
+                        provider_key
                         and thread_id not in visible
                         and thread_id not in child_threads
                         and thread_id not in (user_turn_threads or set())
                     ):
                         repaired_feature = BackgroundFeature(
-                            source_feature_key,
-                            background_feature_label(source_feature_key),
-                            PROVIDER_PROMPT_EVIDENCE_SOURCE,
+                            provider_key,
+                            background_feature_label(provider_key),
+                            provider_source,
                         )
                 if repaired_feature.key != UNKNOWN_FEATURE_KEY:
                     feature_key = repaired_feature.key

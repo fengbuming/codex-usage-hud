@@ -2476,7 +2476,12 @@ TEXT = r"""
           }
           #${rootId} .codex-usage-hud-overview-rank-row[aria-pressed="true"] { color: var(--codex-usage-hud-success); }
           #${rootId} .codex-usage-hud-overview-rank-row:hover { background: var(--codex-usage-hud-header-surface); }
-          #${rootId} .codex-usage-hud-overview-rank-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          #${rootId} .codex-usage-hud-overview-rank-title {
+            max-width: 50%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
           #${rootId} .codex-usage-hud-overview-rank-row strong { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; }
           #${rootId} .codex-usage-hud-overview-rank-detail { padding-top: 10px; }
           #${rootId} .codex-usage-hud-overview-list {

@@ -70,7 +70,7 @@ class BackgroundUsageRuntime:
         self._wake = threading.Event()
         self._closed = threading.Event()
         self._idle = threading.Event()
-        self._source_evidence_queue: SimpleQueue[tuple[str, str]] = SimpleQueue()
+        self._source_evidence_queue: SimpleQueue[tuple[str, str, str, str]] = SimpleQueue()
         self._provider_proxy: object | None = None
         self._provider_proxy_listener_token = ""
         self._watcher = watcher_factory(
@@ -281,21 +281,25 @@ class BackgroundUsageRuntime:
         if callable(remove_listener):
             remove_listener(token)
 
-    def submit_source_evidence(self, thread_id: str, feature_key: str) -> None:
+    def submit_source_evidence(
+        self, thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "",
+    ) -> None:
         if self._closed.is_set():
             return
-        self._source_evidence_queue.put((str(thread_id or ""), str(feature_key or "")))
+        self._source_evidence_queue.put((thread_id, feature_key, turn_id, evidence_source))
         self.request_scan()
 
     def _flush_source_evidence(self) -> None:
         while True:
             try:
-                thread_id, feature_key = self._source_evidence_queue.get_nowait()
+                thread_id, feature_key, turn_id, evidence_source = self._source_evidence_queue.get_nowait()
             except Empty:
                 return
             self.store.record_source_evidence(
                 thread_id,
                 feature_key,
+                turn_id=turn_id,
+                evidence_source=evidence_source,
                 observed_at=int(self._clock()),
             )
 

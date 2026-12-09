@@ -225,7 +225,7 @@ class RequestBody:
             parser = _Json(data)
             fields, _end = self.fields(data)
             payload = {}
-            for key in ('instructions', 'prompt'):
+            for key in ('instructions', 'prompt', 'client_metadata'):
                 if key in fields:
                     start, end = fields[key]
                     payload[key] = json.loads(data[start:end])

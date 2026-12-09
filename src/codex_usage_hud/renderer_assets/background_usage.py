@@ -624,7 +624,7 @@ TEXT = r"""
           return `<button type="button" class="codex-usage-hud-overview-rank-row" data-action="background-usage-session-select"
             data-usage-session-id="${escapeHtml(id)}" aria-pressed="${!!id && id === selectedId}" ${id ? "" : "disabled"}>
             <span class="codex-usage-hud-overview-rank-index">${index + 1}</span>
-            <span title="${escapeHtml(title)}">${escapeHtml(title)}</span><strong>${escapeHtml(value)}</strong>
+            <span class="codex-usage-hud-overview-rank-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span><strong>${escapeHtml(value)}</strong>
           </button>`;
         }).join("");
         return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"

@@ -114,24 +114,70 @@ def _rewrite_model(body: bytes | None, target_model: object, allowed_models: obj
 
 def _source_evidence_from_request(
     headers: Mapping[str, object],
-    body: bytes | None,
-) -> tuple[str, str] | None:
+    body: bytes | RequestBody | None,
+) -> tuple[str, str] | tuple[str, str, str, str] | None:
     from .core.background_usage import (
-        classify_background_request_body,
+        PROVIDER_METADATA_EVIDENCE_SOURCE,
+        classify_background_payload,
         valid_background_event_id,
     )
 
-    raw_metadata = str(headers.get("x-codex-turn-metadata") or "").strip()
+    def metadata(value: object) -> dict:
+        if isinstance(value, str):
+            value = json.loads(value)
+        if not isinstance(value, dict):
+            raise ValueError("Invalid Codex metadata")
+        return value
+
+    headers = {key.lower(): value for key, value in headers.items()}
+    metadata_key = "x-codex-turn-metadata"
     try:
-        metadata = json.loads(raw_metadata)
-    except (TypeError, ValueError):
+        payload = body.background_payload() if isinstance(body, RequestBody) else json.loads(body or b"{}")
+        if not isinstance(payload, dict):
+            return None
+        client = metadata(payload["client_metadata"]) if "client_metadata" in payload else {}
+        sources = [
+            metadata(fields[metadata_key])
+            for fields in (headers, client)
+            if metadata_key in fields
+        ]
+    except (OSError, TypeError, ValueError):
         return None
-    if not isinstance(metadata, dict):
+
+    thread_ids, turn_ids, source_names, kinds = (
+        {str(fields[key]) for fields in mappings if fields.get(key)}
+        for key, mappings in (
+            ("thread_id", [*sources, client, {"thread_id": headers.get("x-codex-thread-id")}]),
+            ("turn_id", [*sources, client]),
+            ("thread_source", sources),
+            ("request_kind", sources),
+        )
+    )
+    thread_ids = {valid_background_event_id(value).lower() for value in thread_ids}
+    turn_ids = {valid_background_event_id(value).lower() for value in turn_ids}
+    if "" in thread_ids or "" in turn_ids or any(
+        len(values) > 1 for values in (thread_ids, turn_ids, source_names, kinds)
+    ):
         return None
-    thread_id = valid_background_event_id(metadata.get("thread_id")).lower()
+    thread_id = next(iter(thread_ids), "")
+    turn_id = next(iter(turn_ids), "")
+    source = next(iter(source_names), "")
+    kind = next(iter(kinds), "")
+    if kind == "memory":
+        # Detached extraction can carry the parent thread ID in flat metadata.
+        if turn_id and source in {"", "memory_consolidation"}:
+            return thread_id, "memory_extraction", turn_id, PROVIDER_METADATA_EVIDENCE_SOURCE
+        return None
+    if source in {"memory_consolidation", "thread_title"} and kind in {"", "turn"}:
+        if thread_id or turn_id:
+            feature = "memory_consolidation" if source == "memory_consolidation" else "title_description"
+            return thread_id, feature, turn_id, PROVIDER_METADATA_EVIDENCE_SOURCE
+        return None
+    if source in {"user", "subagent", "guardian_review"} or kind in {"prewarm", "compaction"}:
+        return None
     if not thread_id:
         return None
-    feature = classify_background_request_body(body)
+    feature = classify_background_payload(payload)
     if not feature.key or feature.key == "unknown":
         return None
     return thread_id, feature.key
@@ -280,23 +326,28 @@ class ProviderProxyRelay:
     def _report_source_evidence(
         self,
         headers: Mapping[str, object],
-        body: bytes | None,
+        body: bytes | RequestBody | None,
     ) -> None:
         with self.lock:
             listeners = tuple(self.source_evidence_listeners.values())
         if not listeners:
             return
-        evidence = _source_evidence_from_request(headers, body)
+        try:
+            evidence = _source_evidence_from_request(headers, body)
+        except (OSError, RecursionError, ValueError):
+            return
         if evidence is None:
             return
         self._deliver_source_evidence(*evidence)
 
-    def _deliver_source_evidence(self, thread_id: str, feature_key: str) -> None:
+    def _deliver_source_evidence(
+        self, thread_id: str, feature_key: str, *attribution: str,
+    ) -> None:
         with self.lock:
             listeners = tuple(self.source_evidence_listeners.values())
         for listener in listeners:
             try:
-                listener(thread_id, feature_key)
+                listener(thread_id, feature_key, *attribution)
             except Exception:
                 continue
 

@@ -602,6 +602,49 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertEqual(conflicted["featureKey"], "unknown")
             self.assertEqual(conflicted["classificationState"], "source_pending")
 
+    def test_structured_turn_evidence_requires_all_requests_to_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            logs_path = root / "logs_2.sqlite"
+            state_path = root / "state_5.sqlite"
+            base_ts = 1_900_000_000
+            _create_state(state_path)
+            _create_logs(logs_path, [
+                (1, base_ts, "codex_core::session::turn", "codex_core::session::turn",
+                 _turn_body(BACKGROUND_ID, "gpt-test", 30, 20).replace("turn_id=turn", f'turn_id="{GRACE_ID}"'),
+                 BACKGROUND_ID, WORKER_PROCESS),
+                (2, base_ts, "codex_core::session::turn", "codex_core::session::turn",
+                 _turn_body(BACKGROUND_ID, "gpt-test", 40, 20).replace("turn_id=turn", f"turn_id={RELATED_SESSION_ID}"),
+                 BACKGROUND_ID, WORKER_PROCESS),
+                (3, base_ts, "codex_core::session::turn", "codex_core::session::turn",
+                 _turn_body(UNKNOWN_ID, "gpt-test", 20, 10).replace("turn_id=turn", f"turn_id={AMBIGUOUS_SESSION_ID}"),
+                 UNKNOWN_ID, WORKER_PROCESS),
+            ])
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            scanner = BackgroundUsageScanner(
+                logs_path=logs_path, state_path=state_path, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0,
+                now=lambda: float(base_ts + 30),
+            )
+            source = "provider_turn_metadata"
+            store.record_source_evidence("", "memory_extraction", turn_id=GRACE_ID, evidence_source=source)
+            store.record_source_evidence(BACKGROUND_ID, "memory_extraction", turn_id=AMBIGUOUS_SESSION_ID, evidence_source=source)
+            scanner.scan()
+            self.assertEqual(store.detail(BACKGROUND_ID)["classificationState"], "source_pending")
+            self.assertEqual(store.detail(UNKNOWN_ID)["classificationState"], "source_pending")
+
+            store.record_source_evidence(BACKGROUND_ID, "memory_extraction", turn_id=RELATED_SESSION_ID, evidence_source=source)
+            scanner.scan()
+            attributed = store.detail(BACKGROUND_ID)
+            self.assertEqual(attributed["featureKey"], "memory_extraction")
+            self.assertEqual(attributed["appAttribution"], source)
+            self.assertEqual(attributed["totalTokens"], 70)
+            self.assertFalse(scanner.scan().content_changed)
+
+            store.record_source_evidence(BACKGROUND_ID, "title_description", turn_id=RELATED_SESSION_ID, evidence_source=source)
+            scanner.scan()
+            self.assertEqual(store.detail(BACKGROUND_ID)["classificationState"], "source_pending")
+
     def test_visible_session_source_prompt_unwraps_vscode_request(self) -> None:
         source_prompt = "Build the OpenCV fallback into the scanner."
         self.assertEqual(
@@ -1096,7 +1139,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 source_columns,
                 {"thread_id", "feature_key", "evidence_source", "observed_at"},
             )
-            self.assertEqual(version, "4")
+            self.assertEqual(version, "5")
 
     def test_scan_excludes_sessions_aggregates_requests_and_persists_confirmation(
         self,

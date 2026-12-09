@@ -231,7 +231,10 @@ class ProviderProxyServiceClient:
                     if not 0 < size <= 4096:
                         raise ValueError("Invalid evidence size")
                     evidence = json.loads(self.rfile.read(size))
-                    client.on_evidence(str(evidence["thread_id"]), str(evidence["feature_key"]))
+                    args = (str(evidence["thread_id"]), str(evidence["feature_key"]))
+                    if "evidence_source" in evidence:
+                        args += (str(evidence.get("turn_id") or ""), str(evidence["evidence_source"]))
+                    client.on_evidence(*args)
                     self.send_response(204)
                     self.end_headers()
                 except (ValueError, KeyError):
@@ -382,15 +385,18 @@ def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, grou
                     relay.routes[str(route["token"])] = dict(route)
             relay.config_paths.add(path)
 
-    def evidence(thread_id: str, feature_key: str) -> None:
+    def evidence(thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "") -> None:
         with relay.lock:
             subscribers = tuple(subscriptions.items())
+        payload = {"thread_id": thread_id, "feature_key": feature_key}
+        if evidence_source:
+            payload.update(turn_id=turn_id, evidence_source=evidence_source)
 
         def deliver():
             for token, callback_port in subscribers:
                 connection = http.client.HTTPConnection("127.0.0.1", callback_port, timeout=.5)
                 try:
-                    connection.request("POST", "/evidence", json.dumps({"thread_id": thread_id, "feature_key": feature_key}), {CONTROL_HEADER: token})
+                    connection.request("POST", "/evidence", json.dumps(payload), {CONTROL_HEADER: token})
                     response = connection.getresponse()
                     response.read()
                     if response.status != 204:
