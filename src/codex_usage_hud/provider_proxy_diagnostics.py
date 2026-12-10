@@ -157,7 +157,11 @@ def model_availability_error(payload, model: str) -> bool:
     if any(str(error.get(key, "")).lower() in _MODEL_AVAILABILITY_CODES for key in ("code", "type")):
         return True
     message = str(error.get("message", "")).lower()
-    return model.lower() in message and bool(re.search(
+    model = model.lower()
+    if not model or model not in message:
+        return False
+    no_channel = rf"""\bno available channel for model\s+["']?{re.escape(model)}(?=$|[\s"'),:;\]])"""
+    return bool(re.search(no_channel, message) or re.search(
         r"does not exist|not found|not supported|is unavailable|not available|不存在|不可用|不支持|无可用渠道",
         message,
     ))

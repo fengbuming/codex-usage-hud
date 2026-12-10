@@ -12165,6 +12165,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         memory_extraction: "提取记忆", memory_consolidation: "整合记忆", ambient_suggestions: "生成首页建议",
         commit_message: "生成提交信息", pull_request_message: "生成 PR 描述",
         commit_pull_request_message: "生成提交信息和 PR 描述",
+        ambient_suggestion_safety: "检查首页建议",
+        internal_memory_consolidation: "整合记忆",
+        guardian: "自动审批", internal_guardian: "自动审批", guardian_review: "自动审批",
+        "codex-auto-review": "自动审批", guardian_classifier: "审批辅助评分",
+        review: "代码审阅", collab_spawn: "子代理", composer_predictions: "输入框预测",
+        compact: "上下文压缩",
       };
 
       function syncBackgroundModelFailureNotice(failures) {

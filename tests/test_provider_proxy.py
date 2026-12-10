@@ -497,12 +497,16 @@ def upstream():
             if self.path.startswith("/model-error/"):
                 mode = self.path.split("/")[2]
                 error = {"code": "rate_limit_exceeded" if mode == "limit" else "model_not_found"}
+                if mode == "no-channel":
+                    error = {"message": f"No available channel for model {json.loads(body)['model']} under group test"}
+                elif mode == "generic-503":
+                    error = {"message": f"Upstream timeout while requesting model {json.loads(body)['model']}"}
                 event = {"type": "response.failed", "response": {"error": error}}
                 payload = (
                     b"data: " + json.dumps(event).encode() + b"\n\n"
                     if mode == "sse" else json.dumps({"error": error}).encode()
                 )
-                self.send_response({"limit": 429, "sse": 200}.get(mode, 404))
+                self.send_response({"limit": 429, "sse": 200, "no-channel": 503, "generic-503": 503}.get(mode, 404))
                 self.send_header("Content-Type", "text/event-stream" if mode == "sse" else "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -779,14 +783,17 @@ def test_background_mappings_use_only_structured_sources_and_take_precedence(rel
     assert json.loads(send(conflict)[2])["model"] == "gpt-6-luna"
 
 
-@pytest.mark.parametrize("mode, source, expected", [
-    ("http", "thread_title", True),
-    ("sse", "thread_description", True),
-    ("http", "user", False),
-    ("limit", "thread_title", False),
+@pytest.mark.parametrize("mode, source, model, status, expected", [
+    ("http", "thread_title", "gpt-6-luna", 404, True),
+    ("sse", "thread_description", "gpt-6-luna", 200, True),
+    ("http", "user", "gpt-6-luna", 404, False),
+    ("limit", "thread_title", "gpt-6-luna", 429, False),
+    ("no-channel", "review", "gpt-5.4", 503, True),
+    ("no-channel", "user", "gpt-5.4", 503, False),
+    ("generic-503", "review", "gpt-5.4", 503, False),
 ])
 def test_background_failure_notices_require_explicit_upstream_model_error(
-    relay, upstream, tmp_path, monkeypatch, mode, source, expected,
+    relay, upstream, tmp_path, monkeypatch, mode, source, model, status, expected,
 ):
     from codex_usage_hud import provider_background_failures as notices
 
@@ -798,18 +805,18 @@ def test_background_failure_notices_require_explicit_upstream_model_error(
         "provider": "demo",
         "background_model_mappings": {"gpt-6-luna": "substitute"},
     }, tmp_path / "config.toml"))
+    attempted_model = "substitute" if source != "user" and model == "gpt-6-luna" else model
     with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=3)) as client:
-        client.request("POST", url.path + "/responses", b'{"model":"gpt-6-luna"}', {
-            "X-Codex-Turn-Metadata": json.dumps({"thread_source": source, "request_kind": "turn"}),
-        })
+        headers = {"X-Codex-Turn-Metadata": json.dumps({"thread_source": source, "request_kind": "turn"})}
+        client.request("POST", url.path + "/responses", json.dumps({"model": model}).encode(), headers)
         response = client.getresponse()
-        assert response.status == {"limit": 429, "sse": 200}.get(mode, 404)
+        assert response.status == status
         assert b"error" in response.read()
     failures = notices.recent_background_failures(failure_path)
     assert failures == ([{
-        "provider": "demo", "task": source, "model": "gpt-6-luna", "attemptedModel": "substitute",
+        "provider": "demo", "task": source, "model": model, "attemptedModel": attempted_model,
     }] if expected else [])
-    assert json.loads(calls[-1][2])["model"] == ("gpt-6-luna" if source == "user" else "substitute")
+    assert json.loads(calls[-1][2])["model"] == attempted_model
 
 
 def test_save_and_remove_background_mapping_preserves_committed_route(relay, tmp_path, monkeypatch):

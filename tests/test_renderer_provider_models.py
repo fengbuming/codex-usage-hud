@@ -43,7 +43,7 @@ const state = {
   mappings:new Map(),
   entry,
   list,
-  failure:{model:'gpt-6-luna',attemptedModel:'gpt-6-luna',task:'thread_title'},
+  failure:{model:'gpt-5.4',attemptedModel:'gpt-5.4',task:'review'},
   note:{textContent:''},
   heading:{textContent:''},
 };
@@ -58,6 +58,7 @@ const pricingShortPrice = price => `${price.input}/${price.output}`;
 """ + SETTINGS[start:end] + r"""
 syncProviderBackgroundPicker(layer);
 assert.match(list.innerHTML, /<select data-provider-background-model-source=/);
+assert.match(list.innerHTML, /data-provider-background-model-source="gpt-5\.4"/);
 assert.doesNotMatch(list.innerHTML, /<input|替代模型 ID|输入替代模型 ID/);
 assert.ok(list.innerHTML.indexOf('value="cheap"') < list.innerHTML.indexOf('value="substitute"'));
 """)
@@ -99,8 +100,16 @@ backgroundModelFailureNotice.buttons['[data-background-failure-configure]']();
 assert.deepEqual(opened, ['demo', {backgroundFailure:failure}]);
 syncBackgroundModelFailureNotice([failure]);
 assert.equal(appended, 1);
-syncBackgroundModelFailureNotice([{...failure, attemptedModel:'new-substitute'}]);
+const reviewFailure = {...failure, task:'review', model:'gpt-5.4', attemptedModel:'gpt-5.4'};
+syncBackgroundModelFailureNotice([reviewFailure]);
+assert.match(backgroundModelFailureNotice.innerHTML, /代码审阅.*gpt-5\.4/s);
+backgroundModelFailureNotice.buttons['[data-background-failure-configure]']();
+assert.deepEqual(opened, ['demo', {backgroundFailure:reviewFailure}]);
+assert.equal(backgroundModelFailureNotice, null);
+syncBackgroundModelFailureNotice([reviewFailure]);
 assert.equal(appended, 2);
+syncBackgroundModelFailureNotice([{...reviewFailure, attemptedModel:'new-substitute'}]);
+assert.equal(appended, 3);
 backgroundModelFailureNotice.buttons['[data-background-failure-close]']();
 assert.equal(backgroundModelFailureNotice, null);
 """)
