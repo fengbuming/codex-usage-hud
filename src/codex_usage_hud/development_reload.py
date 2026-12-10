@@ -1,4 +1,4 @@
-"""Explicit development reloads that never terminate a provider helper."""
+"""Reload HUD source and replace changed proxy bootstrap code."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from . import instance_lock
 from .provider_proxy_reload import bootstrap_digest
-from .provider_proxy_service import ProviderProxyServiceClient, _CREATE_BREAKAWAY_FROM_JOB, _read_state
+from .provider_proxy_service import ProviderProxyServiceClient, _CREATE_BREAKAWAY_FROM_JOB, _read_state, launch_helper
 from .runtime_paths import runtime_file_path
 
 
@@ -28,7 +28,17 @@ def gateway_client(*, required: bool = True) -> ProviderProxyServiceClient | Non
     url = urlsplit(str(info.get("endpoint") or "http://127.0.0.1:57324"))
     if url.hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise RuntimeError("The active gateway is not a local HUD service.")
-    client = ProviderProxyServiceClient(url.port or 57324, state_path=runtime_file_path("provider-gateway-service.json"))
+    from .provider_proxy import provider_proxy_relay
+
+    legacy_port = provider_proxy_relay.port
+    gateway_port = legacy_port + 1
+    port = url.port or gateway_port
+    legacy_state = runtime_file_path("provider-proxy-service.json")
+    gateway_state = runtime_file_path("provider-gateway-service.json")
+    if port == legacy_port:
+        client = ProviderProxyServiceClient(port, state_path=legacy_state, peer=(gateway_port, gateway_state))
+    else:
+        client = ProviderProxyServiceClient(port, state_path=gateway_state, peer=(legacy_port, legacy_state))
     client.state = _read_state(client.state_path, client.port)
     if not client.state:
         if not required and not info:
@@ -47,9 +57,10 @@ def proxy_health(client) -> dict:
 def reload_proxy(client, source_root: Path) -> dict:
     before = proxy_health(client)
     if before.get("reloadSupported") is not True:
-        raise RuntimeError("The running proxy predates hot reload. It was left running. Its first migration requires a planned idle maintenance window; never kill it during generation.")
-    if before.get("bootstrapDigest") != bootstrap_digest(source_root):
-        raise RuntimeError("Proxy listener/control code changed. Handler hot reload cannot replace the bootstrap; the running proxy was preserved. Schedule a maintenance migration.")
+        raise RuntimeError("The running proxy predates hot reload. It was left running and needs a supported source upgrade.")
+    digest = bootstrap_digest(source_root)
+    if before.get("bootstrapDigest") != digest:
+        return _replace_proxy_process(client, before, source_root, digest)
     result = client._call("reload")
     after = proxy_health(client)
     if before["pid"] != after["pid"] or result.get("pid") != after["pid"]:
@@ -57,11 +68,94 @@ def reload_proxy(client, source_root: Path) -> dict:
     return after
 
 
-def _hud_command_line(pid: int) -> str:
+def _require_proxy_helper(pid):
+    command = _process_command_line(pid)
+    if pid == os.getpid() or not re.search(r"(?:^|\s)--provider-proxy-helper(?:\s|$)", command):
+        raise RuntimeError("无法确认旧代理进程身份，已保留原进程。")
+
+
+def _replace_proxy_process(client, before, source_root: Path, digest: str) -> dict:
+    """Replace the stable listener process, dropping requests still in flight."""
+    pid = before["pid"]
+    path = client.state_path.with_name("provider-proxy-reload.pid")
+    mutex = "Local\\codex-usage-hud-provider-proxy-reload"
+    with instance_lock.HudInstanceLock(path=path, mutex_name=mutex):
+        clients = _shared_proxy_clients(client, pid)
+        states = [proxy_health(endpoint) for endpoint in clients]
+        if any(state["pid"] != pid or type(state.get("activeRequests")) is not int for state in states):
+            raise RuntimeError("无法确认代理进程及请求状态，请重试。")
+        _require_proxy_helper(pid)
+        for endpoint in clients:
+            if not _read_state(endpoint.state_path, endpoint.port):
+                raise RuntimeError("无法读取代理的路由状态，已保留原进程。")
+        process = launch_helper(
+            client.state_path,
+            client.port,
+            wait_for_port=8,
+            source_root=source_root,
+            listeners=tuple((peer.state_path, peer.port) for peer in clients[1:]),
+        )
+        try:
+            if process.poll() is not None:
+                raise RuntimeError("新代理启动失败，已保留原进程。")
+            if not instance_lock.terminate_process(pid):
+                raise RuntimeError("无法停止旧代理进程，请重试。")
+        except RuntimeError:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=2)
+            raise
+        except OSError:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=2)
+            raise
+
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                states = [proxy_health(endpoint) for endpoint in clients]
+                if all(state["pid"] == process.pid and state.get("bootstrapDigest") == digest for state in states):
+                    _restore_proxy_subscriptions(clients)
+                    return {**states[0], "restarted": True}
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            if process.poll() is not None:
+                break
+            time.sleep(.05)
+        raise RuntimeError(f"未能确认新代理已恢复全部端口。启动日志见 {client.state_path.with_suffix('.startup.log')}")
+
+
+def _shared_proxy_clients(client, pid):
+    clients = [client]
+    if client.peer is not None:
+        port, path = client.peer
+        peer = ProviderProxyServiceClient(port, state_path=path)
+        peer.state = _read_state(path, port)
+        if peer.state:
+            try:
+                if proxy_health(peer)["pid"] == pid:
+                    clients.append(peer)
+            except ConnectionRefusedError:
+                pass
+    return clients
+
+
+def _restore_proxy_subscriptions(clients):
+    from .provider_proxy import provider_proxy_relay
+
+    ports = {client.port for client in clients}
+    for service in (provider_proxy_relay._service, provider_proxy_relay._gateway_service):
+        if service is not None and service.port in ports:
+            with service._lock:
+                service._subscribe()
+
+
+def _process_command_line(pid: int) -> str:
     if os.name == "nt":
         shell = shutil.which("pwsh") or shutil.which("powershell")
         if not shell:
-            raise RuntimeError("Cannot verify the recorded HUD process identity.")
+            raise RuntimeError("Cannot verify the recorded process identity.")
         script = f"Get-CimInstance Win32_Process -Filter 'ProcessId = {int(pid)}' | Select-Object -ExpandProperty CommandLine"
         command = [shell, "-NoProfile", "-NonInteractive", "-Command", script]
     else:
@@ -69,7 +163,7 @@ def _hud_command_line(pid: int) -> str:
     result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=5, check=False,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
     if result.returncode:
-        raise RuntimeError("Cannot verify the recorded HUD process identity.")
+        raise RuntimeError("Cannot verify the recorded process identity.")
     return result.stdout.strip()
 
 
@@ -166,7 +260,7 @@ def restart_hud(client, project_root: Path, *, timeout: float = 20, wait_setting
     pid = instance_lock.read_pid(pid_path)
     if not pid or pid == proxy["pid"] or pid == os.getpid():
         raise RuntimeError("HUD and proxy process identities could not be safely separated.")
-    command_line = _hud_command_line(pid)
+    command_line = _process_command_line(pid)
     if not re.search(r"(?:-m\s+codex_usage_hud|codex[-_]usage[-_]hud(?:\.exe)?|codex-hud)", command_line, re.I) or any(flag in command_line for flag in ("--provider-proxy-helper", "--work-overlay-helper")):
         raise RuntimeError("The recorded process is not the HUD main process; it was left running.")
     observation = _hud_observation()

@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from .background_control import BackgroundControlService
-from .core.background_usage import BackgroundUsageScanner, BackgroundUsageStore
+from .core.background_usage import BACKGROUND_COMPACTION_SIGNAL, BackgroundUsageScanner, BackgroundUsageStore
 from .core.runtime_errors import RuntimeErrorRegistry
 from .core.runtime_events import RuntimeEventBus
 from .platforms.file_watcher import FileChangeWatcher, FileWatchSpec
@@ -76,7 +76,8 @@ class BackgroundUsageRuntime:
         self._wake = threading.Event()
         self._closed = threading.Event()
         self._idle = threading.Event()
-        self._source_evidence_queue: SimpleQueue[tuple[str, str, str, str]] = SimpleQueue()
+        self._source_evidence_queue: SimpleQueue[tuple[str, str, str, str, str]] = SimpleQueue()
+        self._git_action_queue: SimpleQueue[tuple[str, str, str, str, int]] = SimpleQueue()
         self._provider_proxy: object | None = None
         self._provider_proxy_listener_token = ""
         self._watcher = watcher_factory(
@@ -101,6 +102,7 @@ class BackgroundUsageRuntime:
             [
                 FileWatchSpec.file(self.logs_path, "background-usage-log"),
                 FileWatchSpec.file(self.state_path, "background-usage-state"),
+                FileWatchSpec.file(self.store.path.with_name(BACKGROUND_COMPACTION_SIGNAL), "background-compaction-usage"),
                 FileWatchSpec.file(self._model_failure_path, _MODEL_FAILURE_CHANGED),
             ]
         )
@@ -151,7 +153,7 @@ class BackgroundUsageRuntime:
         return self.store.detail(event_id)
 
     def usage_summary(self, range_key: str) -> dict[str, object]:
-        return self.store.query(range_key=range_key, limit=0)
+        return self.store.query(range_key=range_key, limit=0, exclude_session_family=True)
 
     def policy_query(self, feature_key: object, event_id: object = "") -> dict[str, object]:
         return self.control.query(feature_key, event_id)
@@ -314,17 +316,28 @@ class BackgroundUsageRuntime:
             remove_listener(token)
 
     def submit_source_evidence(
-        self, thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "",
+        self, thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "", session_id: str = "",
     ) -> None:
         if self._closed.is_set():
             return
-        self._source_evidence_queue.put((thread_id, feature_key, turn_id, evidence_source))
+        self._source_evidence_queue.put((thread_id, feature_key, turn_id, evidence_source, session_id))
         self.request_scan()
+
+    def submit_git_action(self, action_id: str, feature: str, session_id: str, cwd: str, started_at: int) -> None:
+        if not self._closed.is_set():
+            self._git_action_queue.put((action_id, feature, session_id, cwd, started_at))
+            self.request_scan()
 
     def _flush_source_evidence(self) -> None:
         while True:
             try:
-                thread_id, feature_key, turn_id, evidence_source = self._source_evidence_queue.get_nowait()
+                action = self._git_action_queue.get_nowait()
+            except Empty:
+                break
+            self.store.record_git_action(*action)
+        while True:
+            try:
+                thread_id, feature_key, turn_id, evidence_source, session_id = self._source_evidence_queue.get_nowait()
             except Empty:
                 return
             self.store.record_source_evidence(
@@ -332,6 +345,7 @@ class BackgroundUsageRuntime:
                 feature_key,
                 turn_id=turn_id,
                 evidence_source=evidence_source,
+                session_id=session_id,
                 observed_at=int(self._clock()),
             )
 

@@ -30,6 +30,39 @@ assert.equal(actual.at(-1).price, null);
 """)
 
 
+def test_background_failure_picker_uses_model_select_without_duplicate_input():
+    start = SETTINGS.index("      function providerBackgroundOptions(")
+    end = SETTINGS.index("      function bindProviderBackgroundPicker(", start)
+    run_js(r"""
+const assert = require('node:assert/strict');
+const layer = {dataset:{providerConfigProvider:'demo'},querySelector:()=>({value:'demo'})};
+const list = {innerHTML:''};
+const entry = {hidden:false};
+const state = {
+  catalog:['substitute','cheap'],
+  mappings:new Map(),
+  entry,
+  list,
+  failure:{model:'gpt-6-luna',attemptedModel:'gpt-6-luna',task:'thread_title'},
+  note:{textContent:''},
+  heading:{textContent:''},
+};
+const providerBackgroundPickers = new WeakMap([[layer,state]]);
+const providerBackgroundModelLabels = {'gpt-6-luna':'标题、描述、进度摘要'};
+const settingsProviderPriceSourceTable = () => ({cheap:{input:0.1,output:0.2},substitute:{input:1,output:2}});
+const normalizePriceModel = model => model.toLowerCase();
+const priceModelPatternMatches = () => false;
+const hudSettingsFromPayload = () => ({});
+const escapeHtml = String;
+const pricingShortPrice = price => `${price.input}/${price.output}`;
+""" + SETTINGS[start:end] + r"""
+syncProviderBackgroundPicker(layer);
+assert.match(list.innerHTML, /<select data-provider-background-model-source=/);
+assert.doesNotMatch(list.innerHTML, /<input|替代模型 ID|输入替代模型 ID/);
+assert.ok(list.innerHTML.indexOf('value="cheap"') < list.innerHTML.indexOf('value="substitute"'));
+""")
+
+
 def test_background_failure_notice_deduplicates_and_opens_the_affected_provider():
     start = SETTINGS.index("      const backgroundModelFailureKeys")
     end = SETTINGS.index("      function providerBackgroundMappings", start)

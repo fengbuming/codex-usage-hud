@@ -45,17 +45,54 @@ def test_hud_observation_uses_existing_persisted_cdp_schema(tmp_path, monkeypatc
 def test_legacy_proxy_is_never_stopped_or_claimed_as_reloaded(tmp_path):
     client = MagicMock()
     client._call.return_value = {"pid": 2000, "version": 2}
-    with pytest.raises(RuntimeError, match="first migration"):
+    with pytest.raises(RuntimeError, match="supported source upgrade"):
         reload.reload_proxy(client, tmp_path)
     client._call.assert_called_once_with("health")
 
 
-def test_control_bootstrap_changes_require_maintenance_without_touching_proxy(tmp_path):
-    client = MagicMock()
-    client._call.return_value = {"pid": 2000, "reloadSupported": True, "bootstrapDigest": "old"}
-    with pytest.raises(RuntimeError, match="bootstrap"):
-        reload.reload_proxy(client, tmp_path)
-    client._call.assert_called_once_with("health")
+@pytest.mark.parametrize("active_port", [None, 57323, 57324])
+def test_changed_bootstrap_restarts_even_when_shared_ports_have_active_requests(
+    tmp_path, monkeypatch, active_port,
+):
+    state = {"control_token": "fixture"}
+    peer_path = tmp_path / "legacy.json"
+    client = reload.ProviderProxyServiceClient(57324, state_path=tmp_path / "gateway.json", peer=(57323, peer_path))
+    active_pid = 2000
+    restart = MagicMock()
+
+    def replace_process():
+        nonlocal active_pid
+        active_pid = 3000
+        return True
+
+    def call(endpoint, action, payload=None):
+        if action == "restart-idle":
+            restart(payload)
+            replace_process()
+            return {}
+        assert action == "health"
+        return {
+            "pid": active_pid, "reloadSupported": True, "idleRestartSupported": True,
+            "bootstrapDigest": "old" if active_pid == 2000 else bootstrap_digest(tmp_path),
+            "activeRequests": int(endpoint.port == active_port),
+        }
+
+    monkeypatch.setattr(reload.ProviderProxyServiceClient, "_call", call)
+    monkeypatch.setattr(reload, "_read_state", lambda path, port: state)
+    monkeypatch.setattr(reload, "_process_command_line", lambda pid: "python -m codex_usage_hud.provider_proxy_service --provider-proxy-helper")
+    monkeypatch.setattr(reload, "_restore_proxy_subscriptions", MagicMock())
+    launch = MagicMock(return_value=SimpleNamespace(pid=3000, poll=lambda: None))
+    monkeypatch.setattr(reload, "launch_helper", launch)
+    stop = MagicMock(side_effect=lambda pid: replace_process())
+    monkeypatch.setattr(reload.instance_lock, "terminate_process", stop)
+
+    result = reload.reload_proxy(client, tmp_path)
+    assert result["pid"] == 3000 and result["restarted"]
+    assert launch.call_args.kwargs["listeners"] == ((peer_path, 57323),)
+    assert launch.call_args.kwargs["wait_for_port"] == 8
+    restart.assert_not_called()
+    stop.assert_called_once_with(2000)
+    reload._restore_proxy_subscriptions.assert_called_once()
 
 
 def test_proxy_reload_verifies_same_pid_and_new_generation(tmp_path):
@@ -89,7 +126,7 @@ def test_process_identity_probe_hides_windows_console(monkeypatch):
     monkeypatch.setattr(reload.shutil, "which", lambda _name: "powershell.exe")
     run = MagicMock(return_value=SimpleNamespace(returncode=0, stdout="pythonw -m codex_usage_hud"))
     monkeypatch.setattr(reload.subprocess, "run", run)
-    assert "codex_usage_hud" in reload._hud_command_line(1000)
+    assert "codex_usage_hud" in reload._process_command_line(1000)
     assert run.call_args.kwargs["creationflags"] == reload.subprocess.CREATE_NO_WINDOW
 
 
@@ -104,7 +141,7 @@ def hud_reload(tmp_path, monkeypatch):
     monkeypatch.setattr(reload, "proxy_health", health)
     monkeypatch.setattr(reload.instance_lock, "read_pid", lambda _path: state["pid"])
     monkeypatch.setattr(reload.instance_lock, "process_exists", lambda pid: state["alive"] if pid == 1000 else pid == state["pid"])
-    monkeypatch.setattr(reload, "_hud_command_line", lambda _pid: "python -m codex_usage_hud")
+    monkeypatch.setattr(reload, "_process_command_line", lambda _pid: "python -m codex_usage_hud")
     monkeypatch.setattr(reload, "_hud_observation", lambda: {"bridge": "http://127.0.0.1:57322/settings", "settingsOpen": state["settingsOpen"]})
     monkeypatch.setattr(reload, "_bridge_matches_pid", lambda _bridge, pid: pid == state["pid"])
     stop = MagicMock(side_effect=lambda _bridge, _pid: state.update(alive=False))
@@ -159,7 +196,7 @@ def test_proxy_pid_in_hud_lock_is_rejected_before_any_stop(hud_reload):
 
 def test_helper_command_line_cannot_be_used_as_hud_main_pid(hud_reload, monkeypatch):
     root, _, _, stop, terminate, launch = hud_reload
-    monkeypatch.setattr(reload, "_hud_command_line", lambda _pid: "python -m codex_usage_hud --provider-proxy-helper")
+    monkeypatch.setattr(reload, "_process_command_line", lambda _pid: "python -m codex_usage_hud --provider-proxy-helper")
     with pytest.raises(RuntimeError, match="not the HUD main"):
         reload.restart_hud(object(), root)
     stop.assert_not_called()

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from threading import Event
 from typing import Any
 import uuid
@@ -691,6 +692,19 @@ def handle_background_command(
     command: Mapping[str, Any], ports: RuntimeCommandPorts
 ) -> dict[str, object] | object:
     action = str(command.get("action") or "").strip()
+    if action == "recordBackgroundGitAction":
+        submit = getattr(ports.background_usage, "submit_git_action", None)
+        if callable(submit):
+            try:
+                started_at = int(command.get("createdAt", 0))
+            except (TypeError, ValueError, OverflowError):
+                return {}
+            if abs(int(time.time() * 1000) - started_at) < 60_000:
+                submit(
+                    str(command.get("id") or ""), str(command.get("featureKey") or ""),
+                    str(command.get("sessionId") or ""), str(command.get("cwd") or "")[:2048], started_at,
+                )
+        return {}
     if action not in {
         "backgroundUsageQuery",
         "backgroundUsageDetail",

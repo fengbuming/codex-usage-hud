@@ -21,6 +21,7 @@ import secrets
 import select
 import socket
 import sqlite3
+import time
 import uuid
 from socketserver import TCPServer
 from threading import RLock, Thread
@@ -43,7 +44,10 @@ _ROUTE_FIELDS = ("base_url", "enabled", "port", "model", "models", "background_m
 _MAPPABLE_BACKGROUND_SOURCES = frozenset({
     "thread_title", "thread_description", "thread_summary", "memory_extraction",
     "memory_consolidation", "ambient_suggestions", "commit_message", "pull_request_message",
-    "commit_pull_request_message",
+    "commit_pull_request_message", "ambient_suggestion_safety", "guardian",
+    "internal_guardian", "guardian_review", "guardian_classifier", "review",
+    "codex-auto-review", "internal_memory_consolidation", "collab_spawn",
+    "composer_predictions", "compact",
 })
 
 # Gateway clients are Codex transports. Vendor-specific fields must come from
@@ -173,11 +177,37 @@ def _background_notice_model(body) -> str:
     return model if isinstance(model, str) and 0 < len(model) <= 200 else ""
 
 
+def _record_completed_compaction(payload, session_id, provider, requested_model):
+    from .core.background_usage import BackgroundUsageStore, valid_background_event_id
+    from .runtime_paths import runtime_file_path
+
+    if not isinstance(payload, dict) or not valid_background_event_id(session_id):
+        return
+    response_id = payload.get("id")
+    usage = payload.get("usage")
+    if not isinstance(usage, dict) or not isinstance(response_id, str) or not 0 < len(response_id) <= 256:
+        return
+    input_tokens, output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
+    if any(type(n) is not int or not 0 <= n < 2**31 for n in (input_tokens, output_tokens)):
+        return
+    details = usage.get("input_tokens_details")
+    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+    cached = cached if type(cached) is int and 0 <= cached <= input_tokens else 0
+    try:
+        BackgroundUsageStore.record_compaction(runtime_file_path("background-usage.sqlite3"), (
+            response_id, session_id, int(time.time()), str(provider or ""),
+            str(payload.get("model") or requested_model or "")[:200], input_tokens, cached, output_tokens,
+        ))
+    except (OSError, sqlite3.Error):
+        _LOGGER.debug("background_compaction_usage_unavailable", exc_info=True)
+
+
 def _source_evidence_from_request(
     headers: Mapping[str, object],
     body: bytes | RequestBody | None,
-) -> tuple[str, str] | tuple[str, str, str, str] | None:
+) -> tuple[str, ...] | None:
     from .core.background_usage import (
+        BACKGROUND_SOURCE_FEATURES,
         PROVIDER_METADATA_EVIDENCE_SOURCE,
         classify_background_payload,
         valid_background_event_id,
@@ -189,6 +219,9 @@ def _source_evidence_from_request(
         if not isinstance(value, dict):
             raise ValueError("Invalid Codex metadata")
         return value
+
+    def values(keys, records):
+        return {str(fields[key]) for fields in records for key in keys if fields.get(key)}
 
     headers = {key.lower(): value for key, value in headers.items()}
     metadata_key = "x-codex-turn-metadata"
@@ -205,47 +238,54 @@ def _source_evidence_from_request(
     except (OSError, TypeError, ValueError):
         return None
 
-    thread_ids, turn_ids, source_names, kinds = (
-        {str(fields[key]) for fields in mappings if fields.get(key)}
-        for key, mappings in (
-            ("thread_id", [*sources, client, {"thread_id": headers.get("x-codex-thread-id")}]),
-            ("turn_id", [*sources, client]),
-            ("thread_source", sources),
-            ("request_kind", sources),
-        )
-    )
+    thread_ids = values(("thread_id",), [*sources, client, {"thread_id": headers.get("x-codex-thread-id")}])
+    turn_ids = values(("turn_id",), [*sources, client])
+    kinds = values(("request_kind",), sources)
+    source_names = values(("thread_source",), sources)
+    subagents = values(("x-openai-subagent",), [headers, client])
     thread_ids = {valid_background_event_id(value).lower() for value in thread_ids}
     turn_ids = {valid_background_event_id(value).lower() for value in turn_ids}
     if "" in thread_ids or "" in turn_ids or any(
-        len(values) > 1 for values in (thread_ids, turn_ids, source_names, kinds)
+        len(items) > 1 for items in (thread_ids, turn_ids, source_names, kinds, subagents)
     ):
         return None
     thread_id = next(iter(thread_ids), "")
     turn_id = next(iter(turn_ids), "")
     source = next(iter(source_names), "")
-    subagent = headers.get("x-openai-subagent")
-    if source and subagent and source != subagent:
-        return None
-    source = source or str(subagent or "")
+    subagent = next(iter(subagents), "")
     kind = next(iter(kinds), "")
+    if kind == "prewarm" or body_field(body, "generate") is False:
+        return None
+    names = {BACKGROUND_SOURCE_FEATURES[name] for name in (source, subagent) if name in BACKGROUND_SOURCE_FEATURES}
+    if len(names) > 1 or (source == "user" and subagent):
+        return None
+    feature = next(iter(names), "")
     if kind == "memory":
-        # Detached extraction can carry the parent thread ID in flat metadata.
-        if turn_id and source in {"", "memory_consolidation"}:
-            return thread_id, "memory_extraction", turn_id, PROVIDER_METADATA_EVIDENCE_SOURCE
+        if not turn_id or feature not in {"", "memory_extraction", "memory_consolidation"} or source == "user":
+            return None
+        if feature != "memory_consolidation":
+            feature = "memory_extraction"
+    elif kind == "compaction":
+        # A compaction shares the visible turn ID with ordinary sampling.
+        # Do not tag that entire turn as the compaction.
         return None
-    if source in {"memory_consolidation", "thread_title"} and kind in {"", "turn"}:
-        if thread_id or turn_id:
-            feature = "memory_consolidation" if source == "memory_consolidation" else "title_description"
-            return thread_id, feature, turn_id, PROVIDER_METADATA_EVIDENCE_SOURCE
+    if not (thread_id or turn_id):
         return None
-    if source in {"user", "subagent", "guardian_review"} or kind in {"prewarm", "compaction"}:
+    if not feature and source in {"user", "subagent"}:
         return None
-    if not thread_id:
-        return None
-    feature = classify_background_payload(payload)
-    if not feature.key or feature.key == "unknown":
-        return None
-    return thread_id, feature.key
+    if not feature:
+        signature = classify_background_payload(payload).key
+        return (thread_id, signature) if thread_id and signature != "unknown" else None
+    owners = values(
+        ("parent_thread_id", "forked_from_thread_id", "prediction_source_thread_id", "x-codex-parent-thread-id"),
+        [*sources, client, headers, *(item["extra"] for item in sources if isinstance(item.get("extra"), dict))],
+    )
+    normalized_owners = {valid_background_event_id(owner).lower() for owner in owners}
+    owner = next(iter(normalized_owners)) if len(normalized_owners) == 1 else ""
+    if not owners and feature in {"memory_extraction", "composer_predictions"}:
+        owner = thread_id
+    evidence = (thread_id, feature, turn_id, PROVIDER_METADATA_EVIDENCE_SOURCE)
+    return (*evidence, owner) if owner else evidence
 
 
 def proxy_metadata(section: str) -> dict:
@@ -557,7 +597,20 @@ class ProviderProxyRelay:
                     if gateway and body is not None and not any(key.lower() == "content-type" for key in headers):
                         headers["Content-Type"] = "application/json"
                     task = original_model = ""
+                    compaction_session = ""
                     if request_path.endswith(("/responses", "/responses/compact")):
+                        if self.command == "POST" and not upgrade:
+                            from .provider_gateway import request_thread_id
+
+                            try:
+                                turn_metadata = json.loads(self.headers.get("x-codex-turn-metadata", "{}"))
+                                is_compaction = request_path.endswith("/compact") or (
+                                    isinstance(turn_metadata, dict) and turn_metadata.get("request_kind") == "compaction"
+                                )
+                                if is_compaction:
+                                    compaction_session = route.get("thread_id") or request_thread_id(self.headers)
+                            except ValueError:
+                                pass
                         if gateway and request_path.endswith("/responses") and not upgrade:
                             from .provider_gateway import bind_image_draft
 
@@ -620,6 +673,13 @@ class ProviderProxyRelay:
                             _LOGGER.debug("background_model_failure_notice_unavailable", exc_info=True)
 
                     on_model_error = report_model_failure if attempted_model and provider != "openai" else None
+                    def report_compaction(payload):
+                        _record_completed_compaction(
+                            payload, compaction_session, provider or relay._legacy_notice_provider(token),
+                            _background_notice_model(body),
+                        )
+
+                    on_compaction = report_compaction if compaction_session else None
                     if isinstance(body, RequestBody):
                         headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
                         headers["Content-Length"] = str(body.size)
@@ -681,16 +741,30 @@ class ProviderProxyRelay:
                                     self.wfile.write(data)
                                     self.wfile.flush()
                             else:
-                                sse = SseDiagnostics(route, self.hud_request_id, response.headers, on_model_error) if (
+                                sse = SseDiagnostics(route, self.hud_request_id, response.headers, on_model_error, on_compaction) if (
                                     "text/event-stream" in str(response.getheader("Content-Type", "")).lower()
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
+                                capture = bytearray() if (
+                                    on_compaction and not sse and response.status < 300
+                                    and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
+                                ) else None
                                 while data := response.read1(65536):
+                                    if capture is not None:
+                                        if len(capture) + len(data) <= 2 * 1024 * 1024:
+                                            capture.extend(data)
+                                        else:
+                                            capture = None
                                     self.wfile.write(sse.feed(data) if sse else data)
                                     self.wfile.flush()
                                 if sse:
                                     self.wfile.write(sse.finish())
                                     self.wfile.flush()
+                                if capture:
+                                    try:
+                                        on_compaction(json.loads(capture))
+                                    except (ValueError, RecursionError):
+                                        pass
                 except (OSError, ValueError, LookupError, sqlite3.Error, http.client.HTTPException) as exc:
                     if not upstream_response_received and not getattr(self, "hud_image_response_started", False):
                         self._send_relay_failure(exc, route, upstream_id, response.status if response else None)

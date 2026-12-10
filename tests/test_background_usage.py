@@ -393,6 +393,127 @@ class BackgroundUsageDecoderTests(unittest.TestCase):
 
 
 class BackgroundUsageScannerTests(unittest.TestCase):
+    def test_explicit_git_task_on_visible_session_is_associated_to_that_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = BackgroundUsageStore(root / "audit.sqlite")
+            scanner = BackgroundUsageScanner(
+                logs_path=root / "logs.sqlite",
+                state_path=root / "state.sqlite",
+                store=store,
+                grace_seconds=0,
+                now=lambda: 2_000.0,
+            )
+            store.record_source_evidence(
+                VISIBLE_ID, "commit_message", evidence_source="provider_turn_metadata"
+            )
+            with closing(store._connect()) as connection, connection:
+                connection.execute(
+                    """INSERT INTO background_events(
+                        event_id, thread_id, feature_key, feature_label, process_uuid,
+                        first_seen_at, last_seen_at, request_count, classification_state,
+                        app_attribution
+                    ) VALUES(?, ?, 'commit_message', '生成提交信息', ?, 1_900, 1_901, 1,
+                             'unattributed', 'provider_turn_metadata')""",
+                    (VISIBLE_ID, VISIBLE_ID, APP_PROCESS),
+                )
+                self.assertTrue(scanner._reclassify(
+                    connection,
+                    visible={VISIBLE_ID: "vscode"},
+                    child_threads={},
+                    related_session_candidates={},
+                    now_ts=2_000,
+                ))
+                row = connection.execute(
+                    "SELECT classification_state, related_session_id, association_kind "
+                    "FROM background_events WHERE event_id=?", (VISIBLE_ID,),
+                ).fetchone()
+            assert row is not None
+            self.assertEqual(row["classification_state"], "background")
+            self.assertEqual(row["related_session_id"], VISIBLE_ID)
+            self.assertEqual(row["association_kind"], "codex_session_metadata")
+
+    def test_git_actions_match_only_a_unique_worker_and_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = 1_900_000_000
+            logs, state = root / "logs.sqlite", root / "state.sqlite"
+            workdir = r"E:\Project\hud"
+            _create_state_with_sessions(state, [
+                (VISIBLE_ID, "First", now - 60), (RELATED_SESSION_ID, "Second", now - 60),
+            ])
+            cases = (
+                (BACKGROUND_ID, "commit_message"),
+                (UNKNOWN_ID, "pull_request_message"),
+                (GRACE_ID, "commit_pull_request_message"),
+            )
+            rows = []
+            for worker, _ in cases:
+                rows.extend([
+                    (len(rows) + 1, now, "feedback_tags", "codex_feedback",
+                     _feedback_body(worker, "gpt-test", workdir), worker, WORKER_PROCESS),
+                    (len(rows) + 2, now + 1, "codex_core::session::turn", "codex_core::session::turn",
+                     _turn_body(worker, "gpt-test", 30, 20), worker, WORKER_PROCESS),
+                ])
+            _create_logs(logs, rows)
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            scanner = BackgroundUsageScanner(logs_path=logs, state_path=state, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0, now=lambda: now + 60)
+            for worker, key in cases:
+                store.record_source_evidence(worker, key, evidence_source="provider_turn_metadata")
+                store.record_git_action(key, key, VISIBLE_ID, workdir, (now - 3) * 1000)
+            scanner.scan()
+            self.assertEqual({row["featureKey"] for row in store.session_records(VISIBLE_ID)["records"]},
+                             {key for _, key in cases})
+            self.assertFalse(scanner.scan().content_changed)
+            store.record_git_action("conflict", "commit_message", RELATED_SESSION_ID, workdir, now * 1000)
+            self.assertTrue(scanner.scan().content_changed)
+            self.assertEqual(store.detail(BACKGROUND_ID)["relatedSessionId"], "")
+            self.assertEqual(store.session_records(VISIBLE_ID)["recordCount"], 2)
+
+    def test_explicit_background_turn_on_visible_chat_recovers_only_matching_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = 1_900_000_000
+            logs, state = root / "logs.sqlite", root / "state.sqlite"
+            _create_state(state)
+            _create_logs(logs, [
+                (row, now, "codex_core::session::turn", "codex_core::session::turn",
+                 _turn_body(VISIBLE_ID, "gpt-test", tokens, 5).replace("turn_id=turn", f"turn_id={turn}"),
+                 VISIBLE_ID, APP_PROCESS)
+                for row, tokens, turn in [(1, 10, RELATED_SESSION_ID), (2, 20, UNKNOWN_ID)]
+            ])
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            scanner = BackgroundUsageScanner(logs_path=logs, state_path=state, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0, now=lambda: now + 30)
+            scanner.scan()
+            self.assertEqual(store.session_records(VISIBLE_ID), {})
+            store.record_source_evidence(VISIBLE_ID, "composer_predictions", turn_id=UNKNOWN_ID,
+                evidence_source="provider_turn_metadata", session_id=VISIBLE_ID)
+            self.assertTrue(scanner.scan().content_changed)
+            record, = store.session_records(VISIBLE_ID)["records"]
+            self.assertEqual((record["eventId"], record["totalTokens"]), (UNKNOWN_ID, 20))
+            self.assertFalse(scanner.scan().content_changed)
+
+    def test_compaction_response_is_idempotent_and_assigned_to_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = 1_900_000_000
+            logs, state = root / "logs.sqlite", root / "state.sqlite"
+            _create_state(state)
+            _create_logs(logs, [])
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            scanner = BackgroundUsageScanner(logs_path=logs, state_path=state, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0, now=lambda: now + 30)
+            usage = ("resp_123", VISIBLE_ID, now, "custom", "gpt-test", 12, 4, 5)
+            store.record_compaction(store.path, usage)
+            scanner.scan()
+            store.record_compaction(store.path, usage)
+            self.assertFalse(scanner.scan().content_changed)
+            record, = store.session_records(VISIBLE_ID)["records"]
+            self.assertEqual((record["featureKey"], record["totalTokens"], record["requestCount"]),
+                             ("compaction", 17, 1))
+
     def test_memory_workdir_hint_matches_only_codex_memory_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             codex_home = Path(temp_dir) / ".codex"
@@ -1144,7 +1265,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 source_columns,
                 {"thread_id", "feature_key", "evidence_source", "observed_at"},
             )
-            self.assertEqual(version, "5")
+            self.assertEqual(version, "6")
 
     def test_scan_excludes_sessions_aggregates_requests_and_persists_confirmation(
         self,
@@ -1272,10 +1393,11 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             )
 
             self.assertEqual(first.source_cursor, 10)
-            self.assertEqual(payload["summary"]["eventCount"], 2)
+            self.assertEqual(payload["summary"]["eventCount"], 3)
             by_id = {item["eventId"]: item for item in payload["events"]}
             self.assertNotIn(VISIBLE_ID, by_id)
-            self.assertNotIn(CHILD_ID, by_id)
+            self.assertEqual(by_id[CHILD_ID]["featureKey"], "collab_spawn")
+            self.assertEqual(by_id[CHILD_ID]["relatedSessionId"], VISIBLE_ID)
             self.assertEqual(by_id[BACKGROUND_ID]["requestCount"], 2)
             self.assertFalse(by_id[BACKGROUND_ID]["workdirAvailable"])
             self.assertEqual(by_id[BACKGROUND_ID]["workdirAssociation"], "log_observed")
@@ -2107,7 +2229,7 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
                 self.assertEqual(len(runtime.pending_today()), 1)
                 self.assertIsNotNone(_FakeWatcher.instance)
                 assert _FakeWatcher.instance is not None
-                self.assertEqual(len(_FakeWatcher.instance.specs), 2)
+                self.assertEqual(len(_FakeWatcher.instance.specs), 4)
 
                 time.sleep(0.05)
                 self.assertEqual(events.drain(), [])

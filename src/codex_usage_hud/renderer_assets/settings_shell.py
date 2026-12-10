@@ -3084,7 +3084,7 @@ _TEXT_PREFIX = r"""
               <option value="">未设置</option>
               ${options.map(({ model, price }) => `<option value="${escapeHtml(model)}"${model === target ? " selected" : ""}>${escapeHtml(model)} · ${price ? pricingShortPrice(price) : "无单价"}${catalog?.length && !catalog.includes(model) ? "（列表未列出）" : ""}</option>`).join("")}
             </select>
-          </label>${failed ? `<input data-provider-background-manual aria-label="替代模型 ID" placeholder="输入替代模型 ID" value="${escapeHtml(target)}">` : ""}`;
+          </label>`;
         }).join("");
         state.note.textContent = failure && !catalog?.length ? "应用供应商设置后生效。"
           : !catalog?.length ? "未获取模型列表，可以移除已有映射。"
@@ -3128,17 +3128,7 @@ _TEXT_PREFIX = r"""
           if (!source) return;
           if (event.target.value) state.mappings.set(source, event.target.value);
           else state.mappings.delete(source);
-          if (source === failure?.model) {
-            const manual = list.querySelector("[data-provider-background-manual]");
-            if (manual) manual.value = event.target.value;
-          }
           state.entry.hidden = !failure && !state.catalog?.length && !state.mappings.size;
-        });
-        list.addEventListener("input", (event) => {
-          if (!failure || !event.target.matches("[data-provider-background-manual]")) return;
-          const model = event.target.value.trim();
-          if (model) state.mappings.set(failure.model, model);
-          else state.mappings.delete(failure.model);
         });
         syncProviderBackgroundPicker(layer);
         return state;

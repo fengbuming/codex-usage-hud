@@ -149,3 +149,30 @@ def test_listen_control_requires_token_and_dispatches_to_same_host(tmp_path, mon
         assert json.loads(accepted.wfile.getvalue())['version'] == service.PROTOCOL_VERSION
     finally:
         relay.reload_manager.close()
+
+
+def test_idle_handoff_checks_all_listener_counts_and_closes_admission(tmp_path):
+    from threading import RLock
+    from unittest.mock import MagicMock
+
+    group = service._HelperGroup(tmp_path)
+    managers = {
+        port: SimpleNamespace(lock=RLock(), accepting=True, health=MagicMock(return_value={"activeRequests": active}))
+        for port, active in ((57323, 1), (57324, 0))
+    }
+    group.relays.update({
+        port: (tmp_path / f"{port}.json", SimpleNamespace(reload_manager=manager, stop_writer=MagicMock()))
+        for port, manager in managers.items()
+    })
+    with pytest.raises(RuntimeError, match="端口已变化"):
+        group.prepare_restart([57324])
+    with pytest.raises(RuntimeError, match="仍在处理请求"):
+        group.prepare_restart([57323, 57324])
+    assert all(manager.accepting for manager in managers.values())
+
+    managers[57323].health.return_value = {"activeRequests": 0}
+    group.prepare_restart([57324, 57323])
+    assert all(not manager.accepting for manager in managers.values())
+    group.finish_restart()
+    for _, relay in group.relays.values():
+        relay.stop_writer.send.assert_called_once_with(b"x")

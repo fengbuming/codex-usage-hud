@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import encodings.idna  # noqa: F401 -- socket.getaddrinfo resolves this codec dynamically.
 import http.client
 from http.server import BaseHTTPRequestHandler
@@ -88,7 +89,10 @@ def helper_command(state_path: Path, port: int, *, wait_for_port: float = 0) -> 
     ]
 
 
-def launch_helper(state_path: Path, port: int, *, wait_for_port: float = 0) -> subprocess.Popen:
+def launch_helper(
+    state_path: Path, port: int, *, wait_for_port: float = 0, source_root: Path | None = None,
+    listeners: tuple[tuple[Path, int], ...] = (),
+) -> subprocess.Popen:
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
     if os.name == "nt":
         options["creationflags"] = (
@@ -98,12 +102,21 @@ def launch_helper(state_path: Path, port: int, *, wait_for_port: float = 0) -> s
         )
     else:
         options["start_new_session"] = True
+    if source_root is not None:
+        env = dict(os.environ)
+        paths = [str(source_root.parent), env.get("PYTHONPATH", "")]
+        env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
+        options["env"] = env
+        options["cwd"] = str(source_root.parent.parent)
     log_path = state_path.with_suffix(".startup.log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("wb") as log:
         os.chmod(log_path, 0o600)
         options["stderr"] = log
-        return subprocess.Popen(helper_command(state_path, port, wait_for_port=wait_for_port), **options)
+        command = helper_command(state_path, port, wait_for_port=wait_for_port)
+        for path, listener_port in listeners:
+            command.extend(("--provider-proxy-listener", str(path), str(listener_port)))
+        return subprocess.Popen(command, **options)
 
 
 class ProviderProxyServiceClient:
@@ -234,6 +247,8 @@ class ProviderProxyServiceClient:
                     args = (str(evidence["thread_id"]), str(evidence["feature_key"]))
                     if "evidence_source" in evidence:
                         args += (str(evidence.get("turn_id") or ""), str(evidence["evidence_source"]))
+                    if "session_id" in evidence:
+                        args += (str(evidence["session_id"]),)
                     client.on_evidence(*args)
                     self.send_response(204)
                     self.end_headers()
@@ -281,12 +296,15 @@ class _HelperGroup:
         self.directory = directory.resolve()
         self.relays = {}
         self.lock = RLock()
+        self.restarting = False
 
     def listen(self, state_path, port, *, wait_for_port=0):
         state_path = Path(state_path).resolve()
         if state_path.parent != self.directory or not 1 <= port <= 65535:
             raise ValueError("Invalid shared provider listener")
         with self.lock:
+            if self.restarting:
+                raise RuntimeError("HUD provider proxy is reloading")
             if port in self.relays:
                 if self.relays[port][0] != state_path:
                     raise ValueError("Provider listener belongs to another state file")
@@ -295,11 +313,41 @@ class _HelperGroup:
             self.relays[port] = (state_path, relay)
             return relay
 
+    def prepare_restart(self, ports):
+        with self.lock, ExitStack() as locks:
+            if self.restarting or sorted(self.relays) != sorted(ports):
+                raise RuntimeError("代理监听端口已变化，请重试。")
+            managers = [relay.reload_manager for _path, relay in self.relays.values()]
+            for manager in managers:
+                locks.enter_context(manager.lock)
+            if any(manager.health()["activeRequests"] for manager in managers):
+                raise RuntimeError("代理仍在处理请求。请等待请求完成后再重载。")
+            for manager in managers:
+                manager.accepting = False
+            self.restarting = True
+
+    def finish_restart(self):
+        for _path, relay in self.relays.values():
+            relay.stop_writer.send(b"x")
+
 
 def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, group=None):
     from .codex_provider_config import default_codex_config_path, read_provider_definitions
     from .provider_proxy import ProviderProxyRelay, proxy_metadata
     from .provider_proxy_reload import ProxyReloadManager
+
+    if wait_for_port > 0:
+        # Read routes after the old listener stops accepting changes. On
+        # Windows, SO_REUSEADDR alone need not prevent a second listener.
+        deadline = time.monotonic() + wait_for_port
+        while True:
+            with socket.socket() as probe:
+                probe.settimeout(.2)
+                if probe.connect_ex(("127.0.0.1", port)) != 0:
+                    break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Provider relay port {port} is still occupied")
+            time.sleep(.05)
 
     state = {**_load_or_create_state(state_path, port), "version": PROTOCOL_VERSION}
     subscriptions: dict[str, int] = {}
@@ -324,16 +372,35 @@ def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, grou
                         action = self.path[len(CONTROL_PATH):]
                         if action == "health":
                             result = {"version": PROTOCOL_VERSION, "pid": os.getpid(), **relay.reload_manager.health()}
+                            if group is not None:
+                                result["idleRestartSupported"] = True
+                        elif action == "restart-idle" and group is not None:
+                            if payload.get("pid") != os.getpid():
+                                raise RuntimeError("代理进程已变化，请重试。")
+                            group.prepare_restart(payload["ports"])
+                            try:
+                                self.send_response_only(200)
+                                self.send_header("Content-Length", "2")
+                                self.send_header("Connection", "close")
+                                self.end_headers()
+                                self.wfile.write(b"{}")
+                            finally:
+                                self.close_connection = True
+                                group.finish_restart()
+                            return
                         elif action == "reload":
                             result = {"version": PROTOCOL_VERSION, "pid": os.getpid(), **relay.reload_manager.reload()}
                         elif action == "listen" and group is not None:
                             group.listen(Path(payload["state_path"]), int(payload["port"]))
                             result = {"version": PROTOCOL_VERSION, "pid": os.getpid()}
                         elif action == "route":
-                            metadata = payload["metadata"]
-                            endpoint = relay.reload_manager.route(metadata, Path(payload["config_path"]))
-                            with relay.lock:
-                                _save_state(state_path, {**state, "routes": relay.routes, "config_paths": [str(p) for p in relay.config_paths]})
+                            with relay.reload_manager.lock:
+                                if not relay.reload_manager.accepting:
+                                    raise RuntimeError("HUD provider proxy is reloading")
+                                metadata = payload["metadata"]
+                                endpoint = relay.reload_manager.route(metadata, Path(payload["config_path"]))
+                                with relay.lock:
+                                    _save_state(state_path, {**state, "routes": relay.routes, "config_paths": [str(p) for p in relay.config_paths]})
                             result = {"endpoint": endpoint, "metadata": metadata}
                         elif action in {"subscribe", "unsubscribe"}:
                             token = str(payload["token"])
@@ -385,12 +452,14 @@ def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, grou
                     relay.routes[str(route["token"])] = dict(route)
             relay.config_paths.add(path)
 
-    def evidence(thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "") -> None:
+    def evidence(thread_id: str, feature_key: str, turn_id: str = "", evidence_source: str = "", session_id: str = "") -> None:
         with relay.lock:
             subscribers = tuple(subscriptions.items())
         payload = {"thread_id": thread_id, "feature_key": feature_key}
         if evidence_source:
             payload.update(turn_id=turn_id, evidence_source=evidence_source)
+        if session_id:
+            payload["session_id"] = session_id
 
         def deliver():
             for token, callback_port in subscribers:
@@ -424,11 +493,14 @@ def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, grou
     return relay
 
 
-def run_helper(state_path: Path, port: int, *, wait_for_port: float = 0) -> int:
+def run_helper(state_path: Path, port: int, *, wait_for_port: float = 0, listeners=()) -> int:
     group = _HelperGroup(state_path.parent)
     try:
         relay = group.listen(state_path, port, wait_for_port=wait_for_port)
-    except (OSError, RuntimeError, ValueError):
+        for path, listener_port in listeners:
+            group.listen(path, listener_port, wait_for_port=wait_for_port)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Provider relay startup failed: {error}", file=sys.stderr)
         return 1
     relay.thread.join()
     # A listener can be stopped by an embedder without owning the other one.
@@ -445,8 +517,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--provider-proxy-state-file", type=Path, required=True)
     parser.add_argument("--provider-proxy-port", type=int, required=True)
     parser.add_argument("--provider-proxy-wait", type=float, default=0)
+    parser.add_argument("--provider-proxy-listener", nargs=2, action="append", default=[])
     args = parser.parse_args(argv)
-    return run_helper(args.provider_proxy_state_file, args.provider_proxy_port, wait_for_port=args.provider_proxy_wait)
+    listeners = [(Path(path), int(port)) for path, port in args.provider_proxy_listener]
+    return run_helper(args.provider_proxy_state_file, args.provider_proxy_port,
+                      wait_for_port=args.provider_proxy_wait, listeners=listeners)
 
 
 if __name__ == "__main__":

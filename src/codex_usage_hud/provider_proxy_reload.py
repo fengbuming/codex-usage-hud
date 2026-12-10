@@ -105,6 +105,7 @@ class ProxyReloadManager:
         self.bootstrap_digest = bootstrap_digest(self.source_root)
         self.lock = RLock()
         self.reload_lock = RLock()
+        self.accepting = True
         self.current = _Generation("initial", relay, ProviderProxyRelay._handler_type(relay))
         self.generations = [self.current]
 
@@ -119,6 +120,10 @@ class ProxyReloadManager:
 
     def dispatch(self, request):
         with self.lock:
+            if not self.accepting:
+                request.close_connection = True
+                request.send_error(503, "HUD provider proxy is reloading")
+                return
             generation = self.current
             generation.active += 1
         try:

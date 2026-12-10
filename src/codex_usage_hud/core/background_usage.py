@@ -21,11 +21,12 @@ from .calculator import UsageCalculator
 
 
 BACKGROUND_USAGE_KIND = "background_usage"
+BACKGROUND_COMPACTION_SIGNAL = "background-compaction.changed"
 DEFAULT_IMPORT_DAYS = 30
 DEFAULT_GRACE_SECONDS = 8.0
 UNKNOWN_FEATURE_KEY = "unknown"
 UNKNOWN_FEATURE_LABEL = "未知后台任务"
-BACKGROUND_USAGE_SCHEMA_VERSION = 5
+BACKGROUND_USAGE_SCHEMA_VERSION = 6
 PROVIDER_PROMPT_EVIDENCE_SOURCE = "provider_prompt_signature"
 PROVIDER_METADATA_EVIDENCE_SOURCE = "provider_turn_metadata"
 REQUEST_SPLIT_REPAIR_METADATA_KEY = "request_split_repair_v1"
@@ -45,6 +46,8 @@ RELATED_SESSION_CLOCK_SKEW_SECONDS = 5
 TITLE_SESSION_CREATION_GAP_MS = 3_000
 EXACT_TITLE_ASSOCIATION = "exact_first_user_message"
 INFERRED_TITLE_ASSOCIATION = "title_generation_window"
+CODEX_SESSION_ASSOCIATION = "codex_session_metadata"
+GIT_SESSION_ASSOCIATION = "renderer_git_action"
 SESSION_BACKGROUND_RECORD_LIMIT = 20
 
 BACKGROUND_FEATURE_LABELS = {
@@ -55,7 +58,33 @@ BACKGROUND_FEATURE_LABELS = {
     "title_description": "任务标题与描述",
     "description_refresh": "刷新任务描述",
     TASK_CATCH_UP_FEATURE_KEY: "任务回顾摘要",
+    "thread_summary": "任务进度摘要",
+    "commit_message": "生成提交信息",
+    "pull_request_message": "生成 PR 标题与正文",
+    "commit_pull_request_message": "生成提交信息和 PR 描述",
+    "guardian_review": "自动审批",
+    "guardian_classifier": "审批辅助评分",
+    "review": "代码审阅",
+    "compaction": "上下文压缩",
+    "collab_spawn": "子代理",
+    "composer_predictions": "输入框预测",
     UNKNOWN_FEATURE_KEY: UNKNOWN_FEATURE_LABEL,
+}
+GIT_BACKGROUND_FEATURES = frozenset({"commit_message", "pull_request_message", "commit_pull_request_message"})
+BACKGROUND_SOURCE_FEATURES = {
+    "thread_title": TITLE_DESCRIPTION_FEATURE_KEY,
+    "thread_description": "description_refresh",
+    "thread_summary": "thread_summary",
+    "ambient_suggestions": "context_suggestions",
+    "ambient_suggestion_safety": "suggestion_safety",
+    "guardian": "guardian_review",
+    "internal_guardian": "guardian_review",
+    "codex-auto-review": "guardian_review",
+    "internal_memory_consolidation": "memory_consolidation",
+    "guardian_review": "guardian_review",
+    "guardian_classifier": "guardian_classifier",
+    "compact": "compaction",
+    **{key: key for key in BACKGROUND_FEATURE_LABELS if key != UNKNOWN_FEATURE_KEY},
 }
 
 # 官方后台任务的实际英文名称。
@@ -78,6 +107,10 @@ BACKGROUND_FEATURE_EN_LABELS = {
     "title_description": "Title & description generation",
     "description_refresh": "Description refresh",
     TASK_CATCH_UP_FEATURE_KEY: "Task catch-up",
+    "thread_summary": "Task progress summary",
+    "commit_message": "Commit messages",
+    "pull_request_message": "PR title and body",
+    "commit_pull_request_message": "Commit and PR descriptions",
 }
 
 # 官方定义的后台任务实际作用（中文译文）。
@@ -117,6 +150,7 @@ _ESTIMATED_TOKENS_RE = re.compile(
     r"\bestimated_token_count=(?:Some\()?([0-9]+)"
 )
 _CWD_RE = re.compile(r"\bcwd=(.*?)\}:try_run_sampling_request")
+_TELEMETRY_CWD_RE = re.compile(r'\bcwd=("(?:(?:\\.)|[^"\\])*")')
 _ENDPOINT_RE = re.compile(r'\bendpoint="([^"]+)"')
 _API_PATH_RE = re.compile(r'\bapi\.path="?([^"\s}]+)')
 _PROCESS_PID_RE = re.compile(r"^pid:(\d+):")
@@ -177,6 +211,15 @@ def classify_background_feature(prompt: str) -> BackgroundFeature:
     """Classify one internal prompt without exposing prompt parsing to the UI."""
     value = str(prompt or "")
     lowered = value.casefold()
+    signatures = (
+        ("commit_pull_request_message", "using the supplied commit and pull request contexts below", "structured response fields message, title, and body"),
+        ("commit_message", "using the supplied git context below, generate a git commit message", "structured response field message"),
+        ("pull_request_message", "you are a helpful assistant. generate a pull request title and body", "structured response fields title and body"),
+        ("thread_summary", "you write the one-line activity update displayed beneath an existing codex task title", "structured summary field"),
+    )
+    for key, prefix, field in signatures:
+        if lowered.lstrip().startswith(prefix) and field in lowered:
+            return BackgroundFeature(key, background_feature_label(key))
     if "memory writing agent: phase 2" in lowered and "consolidation" in lowered:
         return BackgroundFeature("memory_consolidation", background_feature_label("memory_consolidation"))
     if "generate 0 to 3 hyperpersonalized suggestions" in lowered:
@@ -390,6 +433,11 @@ def decode_request_context(body: object) -> tuple[str, str, str]:
     endpoint_match = _ENDPOINT_RE.search(text) or _API_PATH_RE.search(text)
     model = str(model_match.group(1) if model_match else "").strip()
     cwd = str(cwd_match.group(1) if cwd_match else "").strip().strip('"')
+    if not cwd and (quoted := _TELEMETRY_CWD_RE.search(text)):
+        try:
+            cwd = json.loads(quoted[1])
+        except ValueError:
+            pass
     endpoint = str(endpoint_match.group(1) if endpoint_match else "").strip()
     if endpoint and not endpoint.startswith("/"):
         endpoint = f"/{endpoint}"
@@ -592,6 +640,29 @@ class BackgroundUsageStore:
                     turn_id TEXT PRIMARY KEY,
                     thread_id TEXT NOT NULL,
                     feature_key TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS background_session_evidence (
+                    thread_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    PRIMARY KEY (thread_id, turn_id)
+                );
+                CREATE TABLE IF NOT EXISTS background_git_actions (
+                    action_id TEXT PRIMARY KEY,
+                    feature_key TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    cwd TEXT NOT NULL,
+                    started_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS background_compaction_usage (
+                    response_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    occurred_at INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL,
+                    cached_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS background_events (
                     event_id TEXT PRIMARY KEY,
@@ -801,11 +872,13 @@ class BackgroundUsageStore:
         observed_at: int | None = None,
         turn_id: str = "",
         evidence_source: str = "",
+        session_id: str = "",
     ) -> bool:
         normalized_thread = valid_background_event_id(thread_id).lower()
         normalized_feature = str(feature_key or "").strip()
         source = evidence_source or PROVIDER_PROMPT_EVIDENCE_SOURCE
         normalized_turn = valid_background_event_id(turn_id).lower()
+        owner = valid_background_event_id(session_id).lower()
         if (
             normalized_feature not in BACKGROUND_FEATURE_LABELS
             or normalized_feature == UNKNOWN_FEATURE_KEY
@@ -817,6 +890,15 @@ class BackgroundUsageStore:
             return False
         timestamp = max(0, int(observed_at if observed_at is not None else time.time()))
         with closing(self._connect()) as connection, connection:
+            if owner and source == PROVIDER_METADATA_EVIDENCE_SOURCE:
+                connection.execute(
+                    """
+                    INSERT INTO background_session_evidence VALUES (?, ?, ?)
+                    ON CONFLICT(thread_id, turn_id) DO UPDATE SET session_id=''
+                    WHERE session_id<>excluded.session_id
+                    """,
+                    (normalized_thread, normalized_turn, owner),
+                )
             if normalized_turn:
                 cursor = connection.execute(
                     """
@@ -867,6 +949,30 @@ class BackgroundUsageStore:
                 ),
             )
         return True
+
+    def record_git_action(self, action_id, feature, session_id, cwd, started_at) -> bool:
+        owner = valid_background_event_id(session_id).lower()
+        workdir = _title_workdir_key(cwd)
+        if not owner or feature not in GIT_BACKGROUND_FEATURES or not workdir or not action_id:
+            return False
+        with closing(self._connect()) as db, db:
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO background_git_actions VALUES (?, ?, ?, ?, ?)",
+                (str(action_id)[:120], feature, owner, workdir, int(started_at)),
+            )
+            db.execute("DELETE FROM background_git_actions WHERE started_at<?", (int(started_at) - 31 * 86400_000,))
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def record_compaction(path: Path, usage: tuple) -> None:
+        if not path.is_file():
+            return
+        with closing(sqlite3.connect(path, timeout=0.25)) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO background_compaction_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                usage,
+            )
+        path.with_name(BACKGROUND_COMPACTION_SIGNAL).touch()
 
     def confirm(
         self,
@@ -1023,12 +1129,11 @@ class BackgroundUsageStore:
         with closing(self._connect()) as connection, connection:
             where = """
                 e.related_session_id=?
-                AND e.association_kind IN (?, ?)
                 AND e.classification_state='background'
                 AND e.request_count>0
             """
             connection.execute("BEGIN")
-            match_args = (session_id, EXACT_TITLE_ASSOCIATION, INFERRED_TITLE_ASSOCIATION)
+            match_args = (session_id,)
             total = connection.execute(
                 f"SELECT COUNT(*) FROM background_events e WHERE {where}",
                 match_args,
@@ -1090,6 +1195,7 @@ class BackgroundUsageStore:
         scope: str = "",
         now: datetime | None = None,
         limit: int = 200,
+        exclude_session_family: bool = False,
     ) -> dict[str, object]:
         range_start = _range_start_timestamp(range_key, now)
         today_start = _today_start_timestamp(now)
@@ -1098,6 +1204,8 @@ class BackgroundUsageStore:
         requested_event_id = valid_background_event_id(event_id)
         clauses = ["e.classification_state IN ('background', 'source_pending')", "r.occurred_at>=?"]
         params: list[object] = [range_start]
+        if exclude_session_family:
+            clauses.append("e.feature_key<>'collab_spawn'")
         if scope in {"background", "source_pending"}:
             clauses.append("e.classification_state=?")
             params.append(scope)
@@ -1338,6 +1446,7 @@ class BackgroundUsageStore:
             "workdirAvailable": _workdir_available(cwd),
             "workdirAssociation": workdir_association,
             "associationKind": association_kind,
+            "relatedSessionId": str(row["related_session_id"] or ""),
             "endpoint": str(row["endpoint"] or ""),
             "provider": str(row["provider"] or ""),
             "firstSeenAt": _timestamp_iso(row["first_seen_at"]),
@@ -1533,7 +1642,7 @@ class BackgroundUsageScanner:
                             "visible_app_thread",
                             timestamp,
                         )
-                    if thread_id in visible or thread_id in child_threads:
+                    if thread_id in visible and thread_id not in child_threads:
                         continue
                     if str(row["target"] or "") == "codex_core::session::handlers":
                         prompt = decode_submission_prompt(row["feedback_log_body"])
@@ -1584,6 +1693,8 @@ class BackgroundUsageScanner:
                         event_id=thread_id,
                         request=request,
                     )
+                content_changed |= self._recover_attributed_turns(target, source, visible, child_threads, now_ts)
+                content_changed |= self._import_compaction_usage(target, visible, child_threads)
                 unknown_thread_ids = [
                     str(row[0])
                     for row in target.execute(
@@ -1648,13 +1759,13 @@ class BackgroundUsageScanner:
         self,
     ) -> tuple[
         dict[str, str],
-        set[str],
+        dict[str, str],
         set[str],
         dict[str, list[tuple[str, int]]],
         dict[str, list[tuple[str, int]]],
     ]:
         if not self.state_path.is_file():
-            return {}, set(), set(), {}, {}
+            return {}, {}, set(), {}, {}
         with closing(_read_only_connection(self.state_path)) as connection:
             columns = {
                 str(row[1]) for row in connection.execute("PRAGMA table_info(threads)")
@@ -1674,14 +1785,14 @@ class BackgroundUsageScanner:
             }
             child_threads = (
                 {
-                    str(row[0])
+                    str(row[0]): str(row[1] or "")
                     for row in connection.execute(
-                        "SELECT child_thread_id FROM thread_spawn_edges"
+                        "SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges"
                     )
                     if row[0]
                 }
                 if "thread_spawn_edges" in tables
-                else set()
+                else {}
             )
             related_session_candidates: dict[str, list[tuple[str, int]]] = {}
             title_session_candidates: dict[str, list[tuple[str, int]]] = {}
@@ -1724,6 +1835,93 @@ class BackgroundUsageScanner:
             if str(source or "").strip().lower() == "vscode"
         }
         return visible, child_threads, app_visible, related_session_candidates, title_session_candidates
+
+    def _recover_attributed_turns(self, target, source, visible, child_threads, now_ts) -> bool:
+        """Recover usage on explicitly attributed turns even when the log arrived first."""
+        changed = False
+        cutoff = now_ts - self.import_days * 86400
+        for evidence in target.execute("""
+            SELECT s.turn_id, s.thread_id, s.feature_key,
+                   COALESCE((SELECT MAX(source_log_id) FROM background_requests r
+                             WHERE r.event_id=s.turn_id), 0) AS last_seen
+            FROM background_turn_source_evidence s
+            WHERE s.feature_key<>'' AND s.thread_id<>''
+        """).fetchall():
+            worker = evidence["thread_id"]
+            if worker not in visible or worker in child_threads:
+                continue
+            turn = evidence["turn_id"]
+            if worker == turn:
+                continue
+            for row in source.execute("""
+                SELECT id, ts, feedback_log_body, process_uuid FROM logs
+                WHERE thread_id=? AND ts>=? AND target='codex_core::session::turn'
+                    AND id>? AND instr(feedback_log_body, ?) > 0
+                ORDER BY id
+            """, (worker, cutoff, evidence["last_seen"], turn)):
+                request = decode_request_evidence(row["id"], row["ts"], row["feedback_log_body"])
+                if request is None or request.turn_id != turn:
+                    continue
+                key = evidence["feature_key"]
+                if target.execute("SELECT 1 FROM background_requests WHERE source_log_id=?", (request.source_log_id,)).fetchone():
+                    continue
+                changed |= self._upsert_event(
+                    target, thread_id=turn, process_uuid=str(row["process_uuid"] or ""),
+                    timestamp=request.occurred_at, feature=BackgroundFeature(key, background_feature_label(key)),
+                )
+                changed |= self._insert_request(target, event_id=turn, request=request)
+        return changed
+
+    def _import_compaction_usage(self, target, visible, child_threads) -> bool:
+        from uuid import NAMESPACE_URL, uuid5
+
+        changed = False
+        rows = target.execute("SELECT rowid, * FROM background_compaction_usage").fetchall()
+        for row in rows:
+            session = row["session_id"]
+            if session not in visible and session not in child_threads:
+                continue
+            status = self._visible_owner(session, visible, child_threads)
+            if not status:
+                continue
+            identity = str(uuid5(NAMESPACE_URL, "codex-compaction:" + row["response_id"]))
+            request_id = "response:" + row["response_id"]
+            if not target.execute("SELECT 1 FROM background_requests WHERE request_id=?", (request_id,)).fetchone():
+                timestamp = row["occurred_at"]
+                changed |= self._upsert_event(
+                    target, thread_id=identity, process_uuid="", timestamp=timestamp,
+                    feature=BackgroundFeature("compaction", background_feature_label("compaction")),
+                )
+                cost, snapshot = self._estimate_request_cost(
+                    model=row["model"], input_tokens=row["input_tokens"], cached_input_tokens=row["cached_tokens"],
+                    output_tokens=row["output_tokens"], provider=row["provider"], occurred_at=timestamp,
+                )
+                price_status, version = _snapshot_metadata(snapshot)
+                log_id = target.execute("SELECT MIN(source_log_id) FROM background_requests").fetchone()[0] or 0
+                target.execute("""
+                    INSERT INTO background_requests(
+                        request_id, event_id, source_log_id, occurred_at, model, total_tokens,
+                        estimated_input_tokens, estimated_cached_tokens, estimated_output_tokens,
+                        estimated_cost_usd, price_snapshot_json, price_status, price_version_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    request_id, identity, min(-1, log_id - 1), timestamp, row["model"],
+                    row["input_tokens"] + row["output_tokens"], row["input_tokens"], row["cached_tokens"],
+                    row["output_tokens"], cost, _snapshot_json(snapshot), price_status, version,
+                ))
+                target.execute("UPDATE background_events SET provider=? WHERE event_id=?", (row["provider"], identity))
+                target.execute("INSERT OR REPLACE INTO background_session_evidence VALUES (?, '', ?)", (identity, status))
+                self._refresh_event_totals(target, identity)
+            target.execute("DELETE FROM background_compaction_usage WHERE response_id=?", (row["response_id"],))
+        return changed
+
+    @staticmethod
+    def _visible_owner(owner, visible, child_threads):
+        visited = set()
+        while owner in child_threads and owner not in visited:
+            visited.add(owner)
+            owner = child_threads[owner]
+        return owner if owner in visible and owner not in child_threads else ""
 
     @staticmethod
     def _related_session_id(
@@ -2138,7 +2336,7 @@ class BackgroundUsageScanner:
         connection: sqlite3.Connection,
         *,
         visible: Mapping[str, str],
-        child_threads: set[str],
+        child_threads: Mapping[str, str],
         related_session_candidates: Mapping[str, list[tuple[str, int]]],
         now_ts: int,
         user_turn_threads: set[str] | None = None,
@@ -2161,6 +2359,17 @@ class BackgroundUsageScanner:
         }
         source_features: dict[str, tuple[str, str]] = {}
         source_conflicts: set[str] = set()
+        owners = {
+            (row["thread_id"], row["turn_id"]): row["session_id"]
+            for row in connection.execute("SELECT thread_id, turn_id, session_id FROM background_session_evidence")
+        }
+        git_actions: dict[tuple[str, str], list[tuple[str, str, int]]] = {}
+        for action in connection.execute("SELECT * FROM background_git_actions"):
+            git_actions.setdefault((action["feature_key"], action["cwd"]), []).append(
+                (action["action_id"], action["session_id"], action["started_at"])
+            )
+        git_matches: dict[str, list[tuple[str, str]]] = {}
+        git_action_counts: dict[str, int] = {}
         for source_row in connection.execute(
             "SELECT thread_id, feature_key, evidence_source FROM background_source_evidence"
         ):
@@ -2181,10 +2390,11 @@ class BackgroundUsageScanner:
                 FROM background_turn_source_evidence s
                 JOIN background_requests r ON r.turn_id=s.turn_id AND r.turn_id<>''
             )
-            SELECT r.event_id, MIN(s.feature_key) AS feature,
+            SELECT r.event_id, MIN(s.feature_key) AS feature, MIN(s.thread_id) AS worker,
                    COUNT(*) AS requests, COUNT(NULLIF(s.feature_key, '')) AS matched,
                    COUNT(DISTINCT NULLIF(s.feature_key, '')) AS features,
-                   SUM(CASE WHEN s.feature_key='' OR (s.thread_id<>'' AND lower(e.thread_id)<>s.thread_id)
+                   SUM(CASE WHEN s.feature_key='' OR (s.thread_id<>'' AND lower(e.thread_id)<>s.thread_id
+                            AND e.event_id<>s.turn_id)
                             THEN 1 ELSE 0 END) AS conflicts
             FROM matched_events m
             JOIN background_requests r ON r.event_id=m.event_id
@@ -2196,7 +2406,10 @@ class BackgroundUsageScanner:
             if matched["conflicts"] or matched["features"] > 1:
                 turn_conflicts.add(matched["event_id"])
             elif matched["requests"] == matched["matched"]:
-                turn_features[matched["event_id"]] = matched["feature"]
+                turn_features[matched["event_id"]] = (matched["feature"], matched["worker"])
+        event_turns: dict[str, set[str]] = {}
+        for request in connection.execute("SELECT DISTINCT event_id, turn_id FROM background_requests WHERE turn_id<>''"):
+            event_turns.setdefault(request["event_id"], set()).add(request["turn_id"])
         for row in rows:
             thread_id = str(row["thread_id"])
             event_id = str(row["event_id"])
@@ -2205,7 +2418,18 @@ class BackgroundUsageScanner:
             feature_key = str(row["feature_key"] or UNKNOWN_FEATURE_KEY)
             prompt = str(row["prompt"] or "")
             provider_key, provider_source = source_features.get(thread_id.lower(), ("", ""))
-            turn_key = turn_features.get(event_id, "")
+            turn_key, worker = turn_features.get(event_id, ("", ""))
+            if event_id in turn_conflicts and event_id in event_turns.get(event_id, ()):
+                changed |= connection.execute(
+                    "UPDATE background_events SET classification_state='excluded', related_session_id='', association_kind='' "
+                    "WHERE event_id=? AND classification_state<>'excluded'", (event_id,),
+                ).rowcount > 0
+                continue
+            if turn_key and worker and event_id in event_turns.get(event_id, ()):
+                thread_id = worker
+            if thread_id in child_threads and not provider_key and event_id not in turn_conflicts:
+                # Older databases describe native child agents only via the spawn table.
+                provider_key, provider_source = "collab_spawn", PROVIDER_METADATA_EVIDENCE_SOURCE
             provider_conflict = (
                 thread_id.lower() in source_conflicts
                 or event_id in turn_conflicts
@@ -2235,13 +2459,12 @@ class BackgroundUsageScanner:
                 if repaired_feature.key == UNKNOWN_FEATURE_KEY:
                     if (
                         provider_key
-                        and thread_id not in visible
-                        and thread_id not in child_threads
+                        and (thread_id not in visible or provider_key == "collab_spawn")
+                        and (thread_id not in child_threads or provider_key == "collab_spawn")
                         and (
                             thread_id not in (user_turn_threads or set())
                             or (
                                 provider_source == PROVIDER_METADATA_EVIDENCE_SOURCE
-                                and provider_key == TITLE_DESCRIPTION_FEATURE_KEY
                             )
                         )
                     ):
@@ -2266,7 +2489,17 @@ class BackgroundUsageScanner:
                         ),
                     )
                     changed = True
-            if thread_id in visible or thread_id in child_threads:
+            explicit_visible_background = (
+                thread_id in visible
+                and feature_key in GIT_BACKGROUND_FEATURES
+                and provider_source == PROVIDER_METADATA_EVIDENCE_SOURCE
+            )
+            if (
+                (thread_id in visible or thread_id in child_threads)
+                and not turn_key
+                and feature_key != "collab_spawn"
+                and not explicit_visible_background
+            ):
                 next_state = "excluded"
                 next_attribution = "visible_session" if thread_id in visible else "subagent"
             elif feature_key == UNKNOWN_FEATURE_KEY and thread_id in (user_turn_threads or set()):
@@ -2303,6 +2536,37 @@ class BackgroundUsageScanner:
                 candidates=related_session_candidates,
             )
             next_association_kind = EXACT_TITLE_ASSOCIATION if next_related_session_id else ""
+            candidates = {
+                owners[key] for key in [(thread_id.lower(), ""), *(
+                    key for turn in event_turns.get(event_id, ())
+                    for key in ((thread_id.lower(), turn), ("", turn))
+                )] if key in owners
+            }
+            if not candidates and turn_key:
+                if thread_id in visible and thread_id not in child_threads:
+                    candidates.add(thread_id)
+            if explicit_visible_background:
+                candidates.add(thread_id)
+            if not candidates and thread_id in child_threads and feature_key == "collab_spawn":
+                candidates.add(child_threads[thread_id])
+            if len(candidates) == 1 and next_state == "background":
+                owner = self._visible_owner(next(iter(candidates)), visible, child_threads)
+                if owner:
+                    next_related_session_id, next_association_kind = owner, CODEX_SESSION_ASSOCIATION
+            if not next_related_session_id and not candidates and next_state == "background" and feature_key in GIT_BACKGROUND_FEATURES:
+                worker_ms = _uuid7_timestamp_ms(thread_id)
+                started = worker_ms or int(row["first_seen_at"] or 0) * 1000
+                matching = [
+                    (action_id, session)
+                    for action_id, session, action_ms in git_actions.get((feature_key, _title_workdir_key(row["cwd"])), ())
+                    if -1_000 <= started - action_ms <= 45_000 and session in visible and session not in child_threads
+                ]
+                if matching:
+                    git_matches[event_id] = matching
+                    for action_id, _ in matching:
+                        git_action_counts[action_id] = git_action_counts.get(action_id, 0) + 1
+                if row["association_kind"] == GIT_SESSION_ASSOCIATION:
+                    next_related_session_id, next_association_kind = row["related_session_id"], GIT_SESSION_ASSOCIATION
             if (
                 not next_related_session_id
                 and not prompt
@@ -2355,6 +2619,24 @@ class BackgroundUsageScanner:
                 ),
             )
             changed = True
+        for row in rows:
+            event_id = str(row["event_id"])
+            matching = git_matches.get(event_id, ())
+            if len(matching) == 1 and git_action_counts[matching[0][0]] == 1:
+                owner = matching[0][1]
+                cursor = connection.execute(
+                    """UPDATE background_events SET related_session_id=?, association_kind=?
+                       WHERE event_id=? AND (related_session_id<>? OR association_kind<>?)""",
+                    (owner, GIT_SESSION_ASSOCIATION, event_id, owner, GIT_SESSION_ASSOCIATION),
+                )
+                changed |= cursor.rowcount > 0
+            elif row["association_kind"] == GIT_SESSION_ASSOCIATION:
+                cursor = connection.execute(
+                    """UPDATE background_events SET related_session_id='', association_kind=''
+                       WHERE event_id=? AND association_kind=?""",
+                    (event_id, GIT_SESSION_ASSOCIATION),
+                )
+                changed |= cursor.rowcount > 0
         return changed
 
     def _pending_deadline(self) -> float | None:

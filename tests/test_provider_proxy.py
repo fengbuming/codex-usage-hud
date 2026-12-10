@@ -18,6 +18,7 @@ from codex_usage_hud import provider_proxy_service
 from codex_usage_hud.provider_proxy import (
     DetachedProviderProxyRelay,
     ProviderProxyRelay,
+    _background_request_task,
     _rewrite_model,
     _source_evidence_from_request,
     proxy_metadata,
@@ -42,7 +43,7 @@ def test_background_evidence_reads_structured_header_and_body_without_prompt():
         body = bodies.new()
         body.write(payload)
         assert _source_evidence_from_request({}, body) == (
-            thread_id, "memory_extraction", turn_id, kind,
+            thread_id, "memory_consolidation", turn_id, kind,
         )
     assert _source_evidence_from_request(
         {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "memory_consolidation", "thread_id": thread_id})},
@@ -52,6 +53,10 @@ def test_background_evidence_reads_structured_header_and_body_without_prompt():
         {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "thread_title", "thread_id": thread_id})},
         b"{}",
     ) == (thread_id, "title_description", "", kind)
+    assert _source_evidence_from_request(
+        {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "ambient_suggestion_safety", "thread_id": thread_id})},
+        b"{}",
+    ) == (thread_id, "suggestion_safety", "", kind)
     assert _source_evidence_from_request(
         {"X-Codex-Turn-Metadata": json.dumps({"thread_source": "thread_title"})},
         b"{}",
@@ -72,6 +77,43 @@ def test_background_evidence_reads_structured_header_and_body_without_prompt():
         {"X-Codex-Thread-Id": "01a1870b-7d0e-7c81-a578-6625e4a23105"},
         payload,
     ) is None
+
+
+@pytest.mark.parametrize("source,feature", [
+    ("thread_title", "title_description"), ("thread_description", "description_refresh"),
+    ("thread_summary", "thread_summary"), ("commit_message", "commit_message"),
+    ("pull_request_message", "pull_request_message"), ("commit_pull_request_message", "commit_pull_request_message"),
+    ("ambient_suggestions", "context_suggestions"), ("ambient_suggestion_safety", "suggestion_safety"),
+    ("guardian_review", "guardian_review"), ("guardian_classifier", "guardian_classifier"),
+    ("guardian", "guardian_review"), ("internal_guardian", "guardian_review"),
+    ("codex-auto-review", "guardian_review"),
+    ("review", "review"), ("compact", "compaction"), ("collab_spawn", "collab_spawn"),
+    ("composer_predictions", "composer_predictions"),
+])
+def test_background_evidence_projects_codex_fork_to_source_chat(source, feature):
+    worker = "01a1870b-7d0e-7c81-a578-6625e4a23103"
+    turn = "01a1870b-7d0e-7c81-a578-6625e4a23104"
+    session = "01a1870b-7d0e-7c81-a578-6625e4a23105"
+    metadata = dict(thread_source=source, thread_id=worker, turn_id=turn,
+                    request_kind="turn", forked_from_thread_id=session)
+    headers = {"x-codex-turn-metadata": json.dumps(metadata)}
+    assert _source_evidence_from_request(headers, b"{}") == (
+        worker, feature, turn, "provider_turn_metadata", session,
+    )
+    assert _source_evidence_from_request(headers, b'{"generate":false}') is None
+
+
+@pytest.mark.parametrize("source", sorted({
+    "thread_title", "thread_description", "thread_summary", "memory_extraction",
+    "memory_consolidation", "ambient_suggestions", "ambient_suggestion_safety",
+    "commit_message", "pull_request_message", "commit_pull_request_message",
+    "guardian", "internal_guardian", "guardian_review", "guardian_classifier",
+    "codex-auto-review", "internal_memory_consolidation", "review", "collab_spawn",
+    "composer_predictions", "compact",
+}))
+def test_proxy_model_mapping_recognizes_each_supported_background_source(source):
+    headers = {"x-openai-subagent": source}
+    assert _background_request_task(b'{"model":"gpt-test"}', headers) == source
 
 
 @pytest.fixture
@@ -152,7 +194,7 @@ def test_detached_relay_pushes_source_evidence_and_rejects_control_without_token
     client.request("POST", endpoint.path + "/responses", body)
     response = client.getresponse()
     assert evidence_ready.wait(2)
-    assert received == [(thread_id, "memory_extraction", turn_id, "provider_turn_metadata")]
+    assert received == [(thread_id, "memory_extraction", turn_id, "provider_turn_metadata", thread_id)]
     release.set()
     response.read()
     client.close()
@@ -732,7 +774,7 @@ def test_background_mappings_use_only_structured_sources_and_take_precedence(rel
     assert json.loads(send()[2])["model"] == "gpt-6-luna"
     assert json.loads(send(title, compact=True)[2])["model"] == "gpt-6-luna"
     assert json.loads(send(title, {"generate": False})[2])["model"] == "gpt-6-luna"
-    assert json.loads(send({"X-OpenAI-Subagent": "guardian"})[2])["model"] == "gpt-6-luna"
+    assert json.loads(send({"X-OpenAI-Subagent": "guardian"})[2])["model"] == "other-luna"
     conflict = {**title, "X-Codex-Turn-Metadata": '{"thread_source":"user"}'}
     assert json.loads(send(conflict)[2])["model"] == "gpt-6-luna"
 

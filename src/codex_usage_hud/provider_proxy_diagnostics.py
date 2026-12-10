@@ -163,16 +163,18 @@ def model_availability_error(payload, model: str) -> bool:
     ))
 
 
-def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers, on_error=None) -> bytes:
+def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers, on_error=None, on_completed=None) -> bytes:
     lines = frame.splitlines()
     data = b"\n".join(line[5:].lstrip(b" ") for line in lines if line.startswith(b"data:"))
     try:
         payload = json.loads(data)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return frame
     if not isinstance(payload, dict):
         return frame
     event = next((line[6:].strip() for line in lines if line.startswith(b"event:")), b"")
+    if on_completed and (payload.get("type") == "response.completed" or event == b"response.completed"):
+        on_completed(payload.get("response"))
     if payload.get("type") not in {"error", "response.failed"} and event not in {b"error", b"response.failed"}:
         return frame
     message = payload.get("error")
@@ -198,9 +200,10 @@ def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers,
 class SseDiagnostics:
     """Buffer at most one small SSE event; leave large events untouched."""
 
-    def __init__(self, route, hud_id, headers, on_error=None):
+    def __init__(self, route, hud_id, headers, on_error=None, on_completed=None):
         self.route, self.hud_id, self.headers = route, hud_id, headers
         self.on_error = on_error
+        self.on_completed = on_completed
         self.pending = bytearray()
         self.passthrough = False
 
@@ -212,7 +215,7 @@ class SseDiagnostics:
             frame = bytes(self.pending[:end])
             del self.pending[:end]
             result.extend(frame if self.passthrough else annotate_sse_frame(
-                frame, self.route, self.hud_id, self.headers, self.on_error,
+                frame, self.route, self.hud_id, self.headers, self.on_error, self.on_completed,
             ))
             self.passthrough = False
         if len(self.pending) > _CHUNK:

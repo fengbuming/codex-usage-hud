@@ -435,6 +435,9 @@ class RendererPreRefreshExecutor:
         if action == self._CODEX_CLI_LAUNCH_CANCEL_ACTION:
             self._cancel_codex_cli_launch(dict(inputs.command), inputs)
             return
+        if action == "recordBackgroundGitAction":
+            self.ports.execute_command(inputs.command)
+            return
         previous_config = self.ports.current_config()
         if action in self._BACKGROUND_QUERY_ACTIONS:
             self.ports.reset_background_retry()
