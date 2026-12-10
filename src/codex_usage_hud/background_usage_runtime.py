@@ -13,7 +13,10 @@ import time
 from typing import Any
 
 from .background_control import BackgroundControlService
-from .core.background_usage import BACKGROUND_COMPACTION_SIGNAL, BackgroundUsageScanner, BackgroundUsageStore
+from .core.background_usage import (
+    BACKGROUND_COMPACTION_SIGNAL, BACKGROUND_REQUEST_SIGNAL, BACKGROUND_TITLE_RESULT_SIGNAL,
+    BackgroundUsageScanner, BackgroundUsageStore,
+)
 from .core.runtime_errors import RuntimeErrorRegistry
 from .core.runtime_events import RuntimeEventBus
 from .platforms.file_watcher import FileChangeWatcher, FileWatchSpec
@@ -103,6 +106,9 @@ class BackgroundUsageRuntime:
                 FileWatchSpec.file(self.logs_path, "background-usage-log"),
                 FileWatchSpec.file(self.state_path, "background-usage-state"),
                 FileWatchSpec.file(self.store.path.with_name(BACKGROUND_COMPACTION_SIGNAL), "background-compaction-usage"),
+                FileWatchSpec.file(self.store.path.with_name(BACKGROUND_TITLE_RESULT_SIGNAL), "background-title-result"),
+                FileWatchSpec.file(self.store.path.with_name(BACKGROUND_REQUEST_SIGNAL), "background-request"),
+                FileWatchSpec.file(self.state_path.with_name("memories_1.sqlite"), "background-memory"),
                 FileWatchSpec.file(self._model_failure_path, _MODEL_FAILURE_CHANGED),
             ]
         )

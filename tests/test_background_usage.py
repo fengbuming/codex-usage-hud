@@ -29,6 +29,7 @@ from codex_usage_hud.core.background_usage import (
     decode_request_evidence,
     decode_submission_prompt,
     resolve_request_token_split,
+    title_result_fingerprint,
     visible_session_source_prompt,
 )
 from codex_usage_hud.background_usage_runtime import BackgroundUsageRuntime
@@ -513,6 +514,32 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             record, = store.session_records(VISIBLE_ID)["records"]
             self.assertEqual((record["featureKey"], record["totalTokens"], record["requestCount"]),
                              ("compaction", 17, 1))
+
+    def test_proxy_observations_recover_missing_usage_and_multiple_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = int(time.time())
+            logs, state = root / "logs.sqlite", root / "state.sqlite"
+            _create_logs(logs, [])
+            _create_state_with_sessions(state, [(VISIBLE_ID, "First", now - 10), (RELATED_SESSION_ID, "Second", now - 10)])
+            store = BackgroundUsageStore(root / "audit.sqlite3")
+            store.record_request(store.path, {
+                "request_id": "hud-test", "thread_id": BACKGROUND_ID, "turn_id": "",
+                "feature_key": "memory_consolidation", "prompt": "", "provider": "custom",
+                "model": "gpt-test", "started_at": now,
+                "session_ids_json": json.dumps([VISIBLE_ID, RELATED_SESSION_ID]),
+            })
+            store.complete_request(store.path, "hud-test", {"id": "resp_1", "usage": {"input_tokens": 12, "output_tokens": 5}})
+            scanner = BackgroundUsageScanner(logs_path=logs, state_path=state, store=store,
+                provider="custom", price_table=_prices(), grace_seconds=0, now=lambda: now + 30)
+            self.assertTrue(scanner.scan().content_changed)
+            detail = store.detail(BACKGROUND_ID)
+            self.assertEqual(set(detail["relatedSessionIds"]), {VISIBLE_ID, RELATED_SESSION_ID})
+            self.assertEqual(detail["totalTokens"], 17)
+            self.assertEqual(detail["associationKind"], "multiple_source_sessions")
+            for session in (VISIBLE_ID, RELATED_SESSION_ID):
+                self.assertEqual(store.session_records(session)["recordCount"], 1)
+            self.assertFalse(scanner.scan().content_changed)
 
     def test_memory_workdir_hint_matches_only_codex_memory_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1024,7 +1051,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertEqual(group["pricedRequestCount"], 1)
             self.assertEqual(group["models"], ["first", "second"])
 
-    def test_proxy_title_association_uses_unique_nearby_desktop_thread(self) -> None:
+    def test_proxy_title_result_requires_unique_prompt_and_persisted_name(self) -> None:
         def thread_id(timestamp_ms: int, suffix: int) -> str:
             stamp = f"{timestamp_ms:012x}"
             return f"{stamp[:8]}-{stamp[8:]}-7000-8000-{suffix:012x}"
@@ -1050,35 +1077,58 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                      _turn_body(worker_id, "gpt-test", 30, 20), worker_id, WORKER_PROCESS),
                 ],
             )
-            _create_state_with_sessions(state_path, [(session_id, "First request", base_ts)])
+            # The visible chat UUID precedes the title worker, but Codex can
+            # persist the chat after the title request has already completed.
+            _create_state_with_sessions(state_path, [
+                (session_id, _vscode_first_user_message("First request"), base_ts + 87),
+                (second_session, "First request", base_ts + 1),
+            ])
             with closing(sqlite3.connect(state_path)) as state, state:
-                state.execute("ALTER TABLE threads ADD COLUMN cwd TEXT")
-                state.execute("UPDATE threads SET cwd=?", (r"\\?\e:\project\HUD",))
+                state.execute("ALTER TABLE threads ADD COLUMN name TEXT")
+                state.execute("UPDATE threads SET name='A different title' WHERE id=?", (second_session,))
             store = BackgroundUsageStore(root / "audit.sqlite3")
             scanner = BackgroundUsageScanner(
                 logs_path=logs_path, state_path=state_path, store=store,
                 provider="custom", price_table=_prices(), grace_seconds=0,
-                now=lambda: float(base_ts + 30),
+                now=lambda: float(base_ts + 90),
             )
             scanner.scan()
             self.assertEqual(store.session_records(session_id), {})
-            store.record_source_evidence(worker_id, "title_description")
+            store.record_source_evidence(worker_id, "title_description", evidence_source="provider_turn_metadata")
             scanner.scan()
             self.assertEqual(store.session_records(session_id), {})
-            store.record_source_evidence(worker_id, "title_description", evidence_source="provider_turn_metadata")
+
+            fingerprint = title_result_fingerprint("First request", "Generated title")
+            store.record_title_result(store.path, worker_id, fingerprint)
+            scanner.scan()
+            self.assertEqual(store.session_records(session_id), {})
+            with closing(sqlite3.connect(state_path)) as state, state:
+                state.execute("UPDATE threads SET name='Generated title' WHERE id=?", (session_id,))
             self.assertTrue(scanner.scan().content_changed)
             records = store.session_records(session_id)["records"]
             self.assertEqual(records[0]["eventId"], worker_id)
-            self.assertEqual(records[0]["associationKind"], "title_generation_window")
+            self.assertEqual(records[0]["associationKind"], "title_request_and_result")
             self.assertEqual(store.detail(worker_id)["workdirAssociation"], "log_observed")
+            self.assertEqual(store.session_records(second_session), {})
+
             with closing(sqlite3.connect(state_path)) as state, state:
-                state.execute(
-                    "INSERT INTO threads VALUES(?, 'vscode', 'Second request', ?, ?)",
-                    (second_session, base_ts, workdir),
-                )
+                state.execute("UPDATE threads SET name='Renamed manually' WHERE id=?", (session_id,))
+            scanner.scan()
+            self.assertEqual(store.session_records(session_id)["records"][0]["eventId"], worker_id)
+
+            # Two concurrent workers produced the same title for identical inputs.
+            # Even if only one chat has persisted the title, neither is a unique match.
+            store.record_title_result(store.path, thread_id(base_ms + 900, 4), fingerprint)
             self.assertTrue(scanner.scan().content_changed)
             self.assertEqual(store.session_records(session_id), {})
             self.assertEqual(store.session_records(second_session), {})
+
+            # Explicit Codex metadata still wins if both title results are identical.
+            store.record_source_evidence(
+                worker_id, "title_description", evidence_source="provider_turn_metadata", session_id=session_id,
+            )
+            scanner.scan()
+            self.assertEqual(store.session_records(session_id)["records"][0]["associationKind"], "codex_session_metadata")
 
     def test_ambiguous_title_prompt_stays_as_unrelated_overlay_item(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1265,7 +1315,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 source_columns,
                 {"thread_id", "feature_key", "evidence_source", "observed_at"},
             )
-            self.assertEqual(version, "6")
+            self.assertEqual(version, "8")
 
     def test_scan_excludes_sessions_aggregates_requests_and_persists_confirmation(
         self,
@@ -2229,7 +2279,7 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
                 self.assertEqual(len(runtime.pending_today()), 1)
                 self.assertIsNotNone(_FakeWatcher.instance)
                 assert _FakeWatcher.instance is not None
-                self.assertEqual(len(_FakeWatcher.instance.specs), 4)
+                self.assertEqual(len(_FakeWatcher.instance.specs), 7)
 
                 time.sleep(0.05)
                 self.assertEqual(events.drain(), [])

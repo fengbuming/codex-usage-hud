@@ -711,6 +711,7 @@ def handle_background_command(
         "openBackgroundUsage",
         "openBackgroundUsageFromInsights",
         "openBackgroundUsageWorkdir",
+        "openBackgroundUsageSession",
         "backgroundUsagePolicyQuery",
         "backgroundUsagePolicySet",
     }:
@@ -751,6 +752,19 @@ def handle_background_command(
                 "query", request_id, payload=payload
             )
         event_id = str(command.get("eventId") or "").strip()
+        if action == "openBackgroundUsageSession":
+            session_id = valid_background_event_id(command.get("sessionId"))
+            detail = runtime.detail(event_id) if event_id and runtime else None
+            if not isinstance(detail, Mapping) or not session_id or session_id not in (
+                detail.get("relatedSessionIds") or [detail.get("relatedSessionId")]
+            ):
+                return _status("该会话没有可验证的后台任务关联。", kind="error")
+            if ports.activate_session is None:
+                return _status("当前 Renderer 会话切换器不可用。", kind="error")
+            result = ports.activate_session({"action": "activateSession", "sessionId": session_id})
+            if not (getattr(result, "ok", False) or getattr(result, "status", "") == "already-active"):
+                return _status(str(getattr(result, "message", "") or "无法打开该会话。"), kind="error")
+            return _status("已切换到所选会话。")
         if action == "openBackgroundUsageWorkdir":
             try:
                 workdir = background_usage_workdir(runtime, event_id)

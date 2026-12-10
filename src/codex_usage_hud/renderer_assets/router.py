@@ -1045,6 +1045,17 @@ TEXT = r"""
         );
         return;
       }
+      if (action.dataset.action === "background-usage-open-session") {
+        event.preventDefault();
+        event.stopPropagation();
+        const eventId = String(action.dataset.eventId || "").trim();
+        const sessionId = String(action.dataset.sessionId || "").trim();
+        if (eventId && sessionId) submitSettingsCommand(
+          { action: "openBackgroundUsageSession", eventId, sessionId },
+          "正在打开所选会话...", { preserveOverlay: true },
+        );
+        return;
+      }
       if (action.dataset.action === "background-usage-select") {
         event.preventDefault();
         event.stopPropagation();

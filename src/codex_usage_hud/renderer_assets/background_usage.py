@@ -225,7 +225,9 @@ TEXT = r"""
         const rows = notification.records.map((record) => {
           const time = backgroundUsageTime(record.lastSeenAt, { compact: true });
           const models = (Array.isArray(record.models) ? record.models.join(" + ") : "") || "未知模型";
-          const association = ["title_generation_window", "renderer_git_action"].includes(record.associationKind) ? " · 推定关联" : "";
+          const association = record.associationKind === "title_request_and_result" ? " · 生成结果匹配"
+            : ["exact_first_user_message", "title_generation_window", "renderer_git_action"].includes(record.associationKind)
+              ? " · 推定关联" : "";
           const active = selected && state.eventId === record.eventId;
           const requests = active && Array.isArray(state.detail?.requests) ? state.detail.requests : [];
           const shownRequests = requests.slice(-20);
@@ -444,7 +446,8 @@ TEXT = r"""
         `).join("");
         const processText = String(detail.processUuid || "");
         const threadText = String(detail.threadId || detail.eventId || "");
-        const ownerText = String(detail.relatedSessionId || "");
+        const sourceSessions = Array.isArray(detail.relatedSessionIds) ? detail.relatedSessionIds : [detail.relatedSessionId].filter(Boolean);
+        const ownerText = sourceSessions.join("\n");
         const eventId = String(detail.eventId || "").trim();
         const workdir = String(detail.cwd || "").trim();
         const workdirAvailable = detail?.workdirAvailable === true;
@@ -502,7 +505,7 @@ TEXT = r"""
             <div><span>模型</span><strong>${escapeHtml(models.join(" + ") || "未知")}</strong></div>
             <div><span>请求</span><strong>${Number(detail.requestCount || 0).toLocaleString()} 次</strong></div>
             <div title="${escapeHtml(threadText)}"><span>线程</span><strong>${escapeHtml(threadText ? `…${threadText.slice(-12)}` : "--")}</strong></div>
-            <div title="${escapeHtml(ownerText || processText)}"><span>关联会话</span><strong>${escapeHtml(ownerText ? `…${ownerText.slice(-12)}` : "无可确认会话")}</strong></div>
+            <div title="${escapeHtml(ownerText || processText)}"><span>关联会话</span><strong>${sourceSessions.length ? sourceSessions.map(id => `<button type="button" class="codex-usage-hud-background-workdir-link" data-action="background-usage-open-session" data-event-id="${escapeHtml(eventId)}" data-session-id="${escapeHtml(id)}" title="${escapeHtml(id)}">…${escapeHtml(String(id).slice(-12))}</button>`).join(" ") : "待追溯"}</strong></div>
             <div class="codex-usage-hud-background-detail-wide"><span>时段</span><strong>${escapeHtml(backgroundUsageTime(detail.firstSeenAt))} - ${escapeHtml(backgroundUsageTime(detail.lastSeenAt))}</strong></div>
             <div class="codex-usage-hud-background-detail-wide" title="${escapeHtml(workdir)}"><span>记录时运行目录 · ${escapeHtml(workdirAssociation)}</span>${workdirHtml}</div>
           </div>
@@ -1381,6 +1384,7 @@ TEXT = r"""
       }
 
     function install() {
+      connectGitMutationCache();
       ctx.lifecycle.listen("background_usage_git", document, "pointerdown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_git", document, "keydown", connectGitMutationCache, true);
       return true;

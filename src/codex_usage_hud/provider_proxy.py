@@ -47,7 +47,7 @@ _MAPPABLE_BACKGROUND_SOURCES = frozenset({
     "commit_pull_request_message", "ambient_suggestion_safety", "guardian",
     "internal_guardian", "guardian_review", "guardian_classifier", "review",
     "codex-auto-review", "internal_memory_consolidation", "collab_spawn",
-    "composer_predictions", "compact",
+    "composer_predictions", "compact", "prewarm",
 })
 
 # Gateway clients are Codex transports. Vendor-specific fields must come from
@@ -132,7 +132,7 @@ def _rewrite_background_model(body, headers: Mapping, mappings: Mapping[str, str
     except (OSError, TypeError, ValueError):
         return body
     target = mappings.get(model) if isinstance(model, str) else None
-    if isinstance(target, str) and target and _background_request_task(body, headers):
+    if isinstance(target, str) and target and _background_request_task(body, headers) not in {"", "prewarm"}:
         return replace_body_fields(body, {"model": target})
     return body
 
@@ -141,7 +141,7 @@ def _background_request_task(body, headers: Mapping) -> str:
     headers = {key.lower(): value for key, value in headers.items()}
     metadata_key = "x-codex-turn-metadata"
     try:
-        if not body or body_field(body, "generate") is False:
+        if not body:
             return ""
         client = body_field(body, "client_metadata", {})
         if not isinstance(client, dict):
@@ -155,18 +155,89 @@ def _background_request_task(body, headers: Mapping) -> str:
                     return ""
                 metadata.append(entry)
         kinds = {entry["request_kind"] for entry in metadata if entry.get("request_kind")}
-        sources = {entry["thread_source"] for entry in metadata if entry.get("thread_source")}
-        subagent = headers.get("x-openai-subagent")
+        sources = {entry[key] for entry in [*metadata, client] for key in ("thread_source", "turn_trigger") if entry.get(key)}
+        subagent = headers.get("x-openai-subagent") or client.get("x-openai-subagent")
         if subagent:
             sources.add(subagent)
     except (OSError, TypeError, ValueError):
         return ""
+    if kinds == {"prewarm"} or body_field(body, "generate") is False:
+        return "prewarm"
     if kinds == {"memory"}:
         if len(sources) <= 1 and sources <= {"memory_extraction", "memory_consolidation"}:
             return next(iter(sources), "memory_extraction")
     elif kinds <= {"turn"} and len(sources) == 1 and sources <= _MAPPABLE_BACKGROUND_SOURCES:
         return next(iter(sources))
     return ""
+
+
+def _observe_background_request(headers, body, route, request_id):
+    from .core.background_usage import (
+        BACKGROUND_SOURCE_FEATURES, BackgroundUsageStore,
+    )
+    from .runtime_paths import runtime_file_path
+
+    task = _background_request_task(body, headers)
+    evidence = _source_evidence_from_request(headers, body)
+    feature = evidence[1] if evidence else BACKGROUND_SOURCE_FEATURES.get(task, "")
+    if feature == "unknown" or not feature:
+        return None
+    thread_id = evidence[0] if evidence else ""
+    turn_id = evidence[2] if evidence and len(evidence) >= 4 else ""
+    owners = [evidence[4]] if evidence and len(evidence) == 5 else []
+    path = runtime_file_path("background-usage.sqlite3")
+    if not path.is_file():
+        return None
+    try:
+        payload = body.background_payload() if isinstance(body, RequestBody) else json.loads(body or b"{}")
+        client = payload.get("client_metadata") or {}
+        records = [client] if isinstance(client, dict) else []
+        normalized = {key.lower(): value for key, value in headers.items()}
+        for fields in [normalized, *records]:
+            metadata = fields.get("x-codex-turn-metadata")
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            if isinstance(metadata, dict):
+                records.append(metadata)
+                if isinstance(metadata.get("extra"), dict):
+                    records.append(metadata["extra"])
+        from .core.background_usage import valid_background_event_id
+        for fields in records:
+            for key in ("source_thread_id", "prediction_source_thread_id", "parent_thread_id", "forked_from_thread_id"):
+                if owner := valid_background_event_id(fields.get(key)):
+                    owners.append(owner.lower())
+            for key in ("source_thread_ids", "memory_source_thread_ids"):
+                ids = fields.get(key)
+                if isinstance(ids, list):
+                    owners.extend(owner.lower() for value in ids if (owner := valid_background_event_id(value)))
+        # Keep only internal task input. Ordinary conversation history is not persisted here.
+        prompt = ""
+        items = payload.get("input")
+        for item in items[-3:] if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    from .core.background_usage import classify_background_feature
+                    if classify_background_feature(part["text"]).key == feature:
+                        prompt = part["text"]
+        BackgroundUsageStore.record_request(path, {
+            "request_id": request_id, "thread_id": thread_id, "turn_id": turn_id,
+            "feature_key": feature, "prompt": prompt, "provider": str(route.get("provider") or ""),
+            "model": _background_notice_model(body), "started_at": int(time.time()),
+            "session_ids_json": json.dumps(sorted(set(owners))),
+        })
+        if evidence and feature != "prewarm":
+            store = BackgroundUsageStore(path)
+            store.record_source_evidence(
+                evidence[0], feature, turn_id=turn_id,
+                evidence_source=evidence[3] if len(evidence) >= 4 else "provider_prompt_signature",
+                session_id=evidence[4] if len(evidence) == 5 else "",
+            )
+        return path
+    except (OSError, TypeError, ValueError, RecursionError, sqlite3.Error):
+        _LOGGER.debug("background_request_observation_unavailable", exc_info=True)
+        return None
 
 
 def _background_notice_model(body) -> str:
@@ -200,6 +271,79 @@ def _record_completed_compaction(payload, session_id, provider, requested_model)
         ))
     except (OSError, sqlite3.Error):
         _LOGGER.debug("background_compaction_usage_unavailable", exc_info=True)
+
+
+def _title_request(headers, body) -> tuple[str, str] | None:
+    from .core.background_usage import (
+        TITLE_DESCRIPTION_FEATURE_KEY, classify_background_feature, title_description_source_prompt,
+    )
+
+    try:
+        evidence = _source_evidence_from_request(headers, body)
+        if not evidence or not evidence[0] or evidence[1] != TITLE_DESCRIPTION_FEATURE_KEY or len(evidence) == 5:
+            return None
+        payload = body.background_payload() if isinstance(body, RequestBody) else json.loads(body)
+        items = payload.get("input")
+        if not isinstance(items, list):
+            return None
+        prompts = set()
+        for item in items[-3:]:
+            if not isinstance(item, dict) or item.get("role") != "user" or not isinstance(item.get("content"), list):
+                continue
+            for part in item["content"]:
+                if not isinstance(part, dict) or part.get("type") != "input_text":
+                    continue
+                text = part.get("text")
+                if isinstance(text, str) and classify_background_feature(text).key == TITLE_DESCRIPTION_FEATURE_KEY:
+                    prompts.add(title_description_source_prompt(text))
+        if len(prompts) == 1:
+            prompt = next(iter(prompts))
+            if prompt and len(prompt.encode("utf-16-le", "surrogatepass")) <= 4000:
+                return evidence[0], prompt
+    except (OSError, TypeError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _record_completed_title(payload, request: tuple[str, str]) -> None:
+    from .core.background_usage import BackgroundUsageStore, title_result_fingerprint
+    from .runtime_paths import runtime_file_path
+
+    if not isinstance(payload, dict) or payload.get("status") not in (None, "completed"):
+        return
+    output = payload.get("output")
+    if not isinstance(output, list):
+        return
+    messages = [
+        item for item in output
+        if isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"
+    ]
+    if not messages:
+        return
+    content = messages[-1].get("content")
+    if not isinstance(content, list) or len(content) != 1:
+        return
+    part = content[0]
+    if not isinstance(part, dict) or part.get("type") != "output_text":
+        return
+    text = part.get("text")
+    if not isinstance(text, str) or len(text) > 4096:
+        return
+    try:
+        result = json.loads(text)
+        if not isinstance(result, dict) or set(result) != {"title", "description"}:
+            return
+        title, description = result["title"], result["description"]
+        if not isinstance(title, str) or not 0 < len(title.strip()) <= 60 or "\n" in title or "\r" in title:
+            return
+        if not isinstance(description, str) or not description.strip():
+            return
+        thread_id, prompt = request
+        BackgroundUsageStore.record_title_result(
+            runtime_file_path("background-usage.sqlite3"), thread_id, title_result_fingerprint(prompt, title),
+        )
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        _LOGGER.debug("background_title_result_unavailable", exc_info=True)
 
 
 def _source_evidence_from_request(
@@ -239,9 +383,11 @@ def _source_evidence_from_request(
         return None
 
     thread_ids = values(("thread_id",), [*sources, client, {"thread_id": headers.get("x-codex-thread-id")}])
+    if not thread_ids:
+        thread_ids = values(("session_id", "conversation_id"), [headers, client])
     turn_ids = values(("turn_id",), [*sources, client])
     kinds = values(("request_kind",), sources)
-    source_names = values(("thread_source",), sources)
+    source_names = values(("thread_source", "turn_trigger"), [*sources, client])
     subagents = values(("x-openai-subagent",), [headers, client])
     thread_ids = {valid_background_event_id(value).lower() for value in thread_ids}
     turn_ids = {valid_background_event_id(value).lower() for value in turn_ids}
@@ -254,12 +400,13 @@ def _source_evidence_from_request(
     source = next(iter(source_names), "")
     subagent = next(iter(subagents), "")
     kind = next(iter(kinds), "")
-    if kind == "prewarm" or body_field(body, "generate") is False:
-        return None
+    prewarm = kind == "prewarm" or body_field(body, "generate") is False
     names = {BACKGROUND_SOURCE_FEATURES[name] for name in (source, subagent) if name in BACKGROUND_SOURCE_FEATURES}
     if len(names) > 1 or (source == "user" and subagent):
         return None
     feature = next(iter(names), "")
+    if prewarm:
+        feature = "prewarm"
     if kind == "memory":
         if not turn_id or feature not in {"", "memory_extraction", "memory_consolidation"} or source == "user":
             return None
@@ -277,7 +424,7 @@ def _source_evidence_from_request(
         signature = classify_background_payload(payload).key
         return (thread_id, signature) if thread_id and signature != "unknown" else None
     owners = values(
-        ("parent_thread_id", "forked_from_thread_id", "prediction_source_thread_id", "x-codex-parent-thread-id"),
+        ("parent_thread_id", "forked_from_thread_id", "prediction_source_thread_id", "source_thread_id", "x-codex-parent-thread-id"),
         [*sources, client, headers, *(item["extra"] for item in sources if isinstance(item.get("extra"), dict))],
     )
     normalized_owners = {valid_background_event_id(owner).lower() for owner in owners}
@@ -443,6 +590,10 @@ class ProviderProxyRelay:
             return
         if evidence is None:
             return
+        # Warm-up shares the thread/turn of the following real request. Its
+        # response is tracked independently without labelling that turn.
+        if evidence[1] == "prewarm":
+            return
         self._deliver_source_evidence(*evidence)
 
     def _deliver_source_evidence(
@@ -598,6 +749,8 @@ class ProviderProxyRelay:
                         headers["Content-Type"] = "application/json"
                     task = original_model = ""
                     compaction_session = ""
+                    title_request = None
+                    observation_path = None
                     if request_path.endswith(("/responses", "/responses/compact")):
                         if self.command == "POST" and not upgrade:
                             from .provider_gateway import request_thread_id
@@ -615,7 +768,8 @@ class ProviderProxyRelay:
                             from .provider_gateway import bind_image_draft
 
                             body = bind_image_draft(gateway_path, route, body)
-                        relay._report_source_evidence(self.headers, body)
+                        if gateway or not encoding:
+                            relay._report_source_evidence(self.headers, body)
                         if gateway:
                             from .image_generation import image_request_mode
 
@@ -635,9 +789,16 @@ class ProviderProxyRelay:
                             except ValueError:
                                 pass
                         if observe_background:
+                            if not gateway and encoding:
+                                relay._report_source_evidence(self.headers, mapping_body)
                             task = _background_request_task(mapping_body, self.headers)
                             if task:
                                 original_model = _background_notice_model(mapping_body)
+                            if task == "thread_title":
+                                title_request = _title_request(self.headers, mapping_body)
+                            observation_path = _observe_background_request(
+                                self.headers, mapping_body, route, self.hud_request_id,
+                            )
                         mapped = _rewrite_background_model(mapping_body, self.headers, mappings)
                         if mapped is not mapping_body:
                             body = mapped
@@ -673,13 +834,23 @@ class ProviderProxyRelay:
                             _LOGGER.debug("background_model_failure_notice_unavailable", exc_info=True)
 
                     on_model_error = report_model_failure if attempted_model and provider != "openai" else None
-                    def report_compaction(payload):
-                        _record_completed_compaction(
-                            payload, compaction_session, provider or relay._legacy_notice_provider(token),
-                            _background_notice_model(body),
-                        )
+                    def report_completed(payload):
+                        if observation_path:
+                            from .core.background_usage import BackgroundUsageStore
 
-                    on_compaction = report_compaction if compaction_session else None
+                            try:
+                                BackgroundUsageStore.complete_request(observation_path, self.hud_request_id, payload)
+                            except (OSError, sqlite3.Error):
+                                _LOGGER.debug("background_response_observation_unavailable", exc_info=True)
+                        if compaction_session:
+                            _record_completed_compaction(
+                                payload, compaction_session, provider or relay._legacy_notice_provider(token),
+                                _background_notice_model(body),
+                            )
+                        if title_request:
+                            _record_completed_title(payload, title_request)
+
+                    on_completed = report_completed if observation_path or compaction_session or title_request else None
                     if isinstance(body, RequestBody):
                         headers = {k: v for k, v in headers.items() if k.lower() != "content-length"}
                         headers["Content-Length"] = str(body.size)
@@ -690,6 +861,8 @@ class ProviderProxyRelay:
                     error_chunks = error_body_chunks(response) if response.status >= 400 and self.command != "HEAD" else None
                     sample = sample_error_body(error_chunks) if error_chunks is not None else b""
                     if error_chunks is not None:
+                        if observation_path:
+                            report_completed({"status": "failed"})
                         upstream_id = upstream_request_id(response.headers, sample)
                         if on_model_error is not None and response.status in {400, 403, 404, 422, 503}:
                             on_model_error(sample)
@@ -741,12 +914,12 @@ class ProviderProxyRelay:
                                     self.wfile.write(data)
                                     self.wfile.flush()
                             else:
-                                sse = SseDiagnostics(route, self.hud_request_id, response.headers, on_model_error, on_compaction) if (
+                                sse = SseDiagnostics(route, self.hud_request_id, response.headers, on_model_error, on_completed) if (
                                     "text/event-stream" in str(response.getheader("Content-Type", "")).lower()
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
                                 capture = bytearray() if (
-                                    on_compaction and not sse and response.status < 300
+                                    on_completed and not sse and response.status < 300
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
                                 while data := response.read1(65536):
@@ -762,7 +935,7 @@ class ProviderProxyRelay:
                                     self.wfile.flush()
                                 if capture:
                                     try:
-                                        on_compaction(json.loads(capture))
+                                        on_completed(json.loads(capture))
                                     except (ValueError, RecursionError):
                                         pass
                 except (OSError, ValueError, LookupError, sqlite3.Error, http.client.HTTPException) as exc:

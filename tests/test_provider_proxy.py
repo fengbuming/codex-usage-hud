@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import http.client
 import json
 import socket
+import sqlite3
 import ssl
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -100,7 +101,9 @@ def test_background_evidence_projects_codex_fork_to_source_chat(source, feature)
     assert _source_evidence_from_request(headers, b"{}") == (
         worker, feature, turn, "provider_turn_metadata", session,
     )
-    assert _source_evidence_from_request(headers, b'{"generate":false}') is None
+    assert _source_evidence_from_request(headers, b'{"generate":false}') == (
+        worker, "prewarm", turn, "provider_turn_metadata", session,
+    )
 
 
 @pytest.mark.parametrize("source", sorted({
@@ -117,7 +120,10 @@ def test_proxy_model_mapping_recognizes_each_supported_background_source(source)
 
 
 @pytest.fixture
-def relay():
+def relay(monkeypatch, tmp_path):
+    from codex_usage_hud import runtime_paths
+
+    monkeypatch.setattr(runtime_paths, "runtime_file_path", lambda filename: tmp_path / filename)
     instance = ProviderProxyRelay()
     yield instance
     instance.close()
@@ -494,6 +500,27 @@ def upstream():
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             calls.append((self.path, self.headers.get("Authorization"), body))
+            if self.path.startswith("/title-result/"):
+                mode = self.path.split("/")[2]
+                result = {
+                    "status": "completed",
+                    "output": [{
+                        "type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": json.dumps({
+                            "title": "Fix title association", "description": "Account for background title tokens",
+                        })}],
+                    }],
+                }
+                payload = json.dumps(result).encode()
+                if mode == "sse":
+                    event = {"type": "response.completed", "response": result}
+                    payload = b"data: " + json.dumps(event).encode() + b"\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if mode == "sse" else "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if self.path.startswith("/model-error/"):
                 mode = self.path.split("/")[2]
                 error = {"code": "rate_limit_exceeded" if mode == "limit" else "model_not_found"}
@@ -781,6 +808,49 @@ def test_background_mappings_use_only_structured_sources_and_take_precedence(rel
     assert json.loads(send({"X-OpenAI-Subagent": "guardian"})[2])["model"] == "other-luna"
     conflict = {**title, "X-Codex-Turn-Metadata": '{"thread_source":"user"}'}
     assert json.loads(send(conflict)[2])["model"] == "gpt-6-luna"
+
+
+@pytest.mark.parametrize("mode, source", [("http", "thread_title"), ("sse", "thread_title"), ("sse", "user")])
+def test_first_title_result_records_only_deduplicated_fingerprint(
+    relay, upstream, tmp_path, monkeypatch, mode, source,
+):
+    from codex_usage_hud import runtime_paths
+    from codex_usage_hud.core.background_usage import (
+        BACKGROUND_TITLE_RESULT_SIGNAL, BackgroundUsageStore, title_result_fingerprint,
+    )
+
+    store = BackgroundUsageStore(tmp_path / "background-usage.sqlite3")
+    monkeypatch.setattr(runtime_paths, "runtime_file_path", lambda filename: tmp_path / filename)
+    server, calls, _, _ = upstream
+    endpoint = urlsplit(relay.route({
+        "base_url": f"http://127.0.0.1:{server.server_port}/title-result/{mode}/v1",
+    }, tmp_path / "config.toml"))
+    worker_id = "01a1870b-7d0e-7c81-a578-6625e4a23103"
+    first_message = "Restore title association"
+    body = json.dumps({"model": "gpt-test", "input": [{
+        "role": "user",
+        "content": [{"type": "input_text", "text": (
+            "Provide a short title for a task. Fill the structured description field.\n"
+            f"User prompt:\n{first_message}"
+        )}],
+    }]}).encode()
+    headers = {
+        "X-Codex-Thread-Id": worker_id,
+        "X-Codex-Turn-Metadata": json.dumps({"thread_source": source, "request_kind": "turn"}),
+    }
+    for _ in range(2):
+        with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=3)) as client:
+            client.request("POST", endpoint.path + "/responses", body, headers)
+            response = client.getresponse()
+            assert response.status == 200
+            assert b"Fix title association" in response.read()
+        assert calls[-1][2] == body
+
+    with closing(sqlite3.connect(store.path)) as db:
+        records = db.execute("SELECT * FROM background_title_results").fetchall()
+    expected = [(worker_id, title_result_fingerprint(first_message, "Fix title association"))] if source == "thread_title" else []
+    assert records == expected
+    assert (tmp_path / BACKGROUND_TITLE_RESULT_SIGNAL).is_file() == bool(expected)
 
 
 @pytest.mark.parametrize("mode, source, model, status, expected", [
