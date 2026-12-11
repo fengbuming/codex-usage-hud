@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from html.parser import HTMLParser
 import hashlib
 from pathlib import Path
@@ -284,6 +285,30 @@ def _download_pricing_snapshot(
                     "sources": list(payload.get("sources") or []), "source_hash": source_hash(body)}
 
 
+def _read_bundled_pricing_snapshot() -> tuple[dict[str, OfficialPrice], dict[str, object]]:
+    path = Path(__file__).resolve().parent / "assets" / "openai-pricing-snapshot.json"
+    body = path.read_bytes()
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict) or payload.get("schema_version") != 2 or payload.get("provider") != "openai":
+        raise ValueError("unsupported bundled pricing snapshot")
+    return _parse_snapshot_prices(payload), {
+        "snapshot_url": str(path),
+        "checked_at": str(payload.get("checked_at") or ""),
+        "sources": list(payload.get("sources") or []),
+        "source_hash": source_hash(body),
+    }
+
+
+@lru_cache(maxsize=1)
+def bundled_official_price_rows() -> tuple[dict[str, object], ...]:
+    """Return the local official catalog for display before a successful sync."""
+    try:
+        prices, _ = _read_bundled_pricing_snapshot()
+    except (OSError, ValueError):
+        return ()
+    return tuple(price.to_dict() for price in prices.values())
+
+
 def fetch_pricing_snapshot(
     *,
     timeout_seconds: float = 8.0,
@@ -311,29 +336,20 @@ def fetch_pricing_snapshot(
             # present in the bundled snapshot so a stale mirror can never
             # produce an apparently successful but incomplete price table.
             prices, metadata = result
-            bundled = Path(__file__).resolve().parent / "assets" / "openai-pricing-snapshot.json"
             try:
-                bundled_payload = json.loads(bundled.read_text(encoding="utf-8"))
-                bundled_prices = _parse_snapshot_prices(bundled_payload)
+                bundled_prices, _ = _read_bundled_pricing_snapshot()
                 for model, price in bundled_prices.items():
                     prices.setdefault(model, price)
-            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 pass
             return prices, metadata
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
-    bundled = Path(__file__).resolve().parent / "assets" / "openai-pricing-snapshot.json"
     try:
-        body = bundled.read_bytes()
-        payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict) or payload.get("schema_version") != 2 or payload.get("provider") != "openai":
-            raise ValueError("unsupported bundled pricing snapshot")
-        prices = _parse_snapshot_prices(payload)
-        return prices, {"snapshot_url": str(bundled), "checked_at": str(payload.get("checked_at") or ""),
-                        "sources": list(payload.get("sources") or []), "source_hash": source_hash(body),
-                        "bundled": True, "download_error": "; ".join(errors)[:1000]}
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
-        errors.append(f"{bundled}: {exc}")
+        prices, metadata = _read_bundled_pricing_snapshot()
+        return prices, {**metadata, "bundled": True, "download_error": "; ".join(errors)[:1000]}
+    except (OSError, ValueError) as exc:
+        errors.append(f"bundled pricing snapshot: {exc}")
     raise ValueError("unable to fetch pricing snapshot: " + "; ".join(errors))
 
 

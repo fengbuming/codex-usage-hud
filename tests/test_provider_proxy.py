@@ -773,13 +773,19 @@ def test_relay_rewrites_unknown_model_in_responses_request(relay, upstream, tmp_
     assert json.loads(calls[-1][2]) == {"model": expected, "stream": True}
 
 
-def test_background_mappings_use_only_structured_sources_and_take_precedence(relay, upstream, tmp_path):
+def test_background_mappings_use_only_structured_sources_and_take_precedence(relay, upstream, tmp_path, monkeypatch):
+    from codex_usage_hud import runtime_paths
+    from codex_usage_hud.core.background_usage import BackgroundUsageStore
+
+    store = BackgroundUsageStore(tmp_path / "background-usage.sqlite3")
+    monkeypatch.setattr(runtime_paths, "runtime_file_path", lambda filename: tmp_path / filename)
     server, calls, _, release = upstream
     release.set()
     endpoint = urlsplit(relay.route({
         "base_url": f"http://127.0.0.1:{server.server_port}/v1",
         "model": "chat-default",
         "models": ["chat-default", "gpt-6-luna"],
+        "provider": "demo",
         "background_model_mappings": {"gpt-6-luna": "other-luna"},
     }, tmp_path / "config.toml"))
 
@@ -808,6 +814,12 @@ def test_background_mappings_use_only_structured_sources_and_take_precedence(rel
     assert json.loads(send({"X-OpenAI-Subagent": "guardian"})[2])["model"] == "other-luna"
     conflict = {**title, "X-Codex-Turn-Metadata": '{"thread_source":"user"}'}
     assert json.loads(send(conflict)[2])["model"] == "gpt-6-luna"
+    with closing(sqlite3.connect(store.path)) as db:
+        observations = db.execute(
+            "SELECT provider, original_model, model FROM background_request_observations "
+            "WHERE original_model<>'' ORDER BY rowid"
+        ).fetchall()
+    assert observations == [("demo", "gpt-6-luna", "other-luna")] * 3
 
 
 @pytest.mark.parametrize("mode, source", [("http", "thread_title"), ("sse", "thread_title"), ("sse", "user")])

@@ -1487,9 +1487,15 @@ assert.equal(pending.isNew, false);
         self.assertIn("DEBUG HUD active", script)
         self.assertIn("runtimeErrorsPanel.hidden = !debug", script)
         self.assertIn("debugStatusItem", script)
-        self.assertIn("left: 16px;", script)
-        self.assertNotIn("right: 16px;", script)
-        self.assertIn("user-select: text;", script)
+        panel_rule = re.search(
+            r"#\$\{rootId\} \.codex-usage-hud-runtime-errors \{([^}]+)\}",
+            script,
+        )
+        self.assertIsNotNone(panel_rule)
+        panel_style = panel_rule.group(1)
+        self.assertIn("left: 16px;", panel_style)
+        self.assertNotIn("right: 16px;", panel_style)
+        self.assertIn("user-select: text;", panel_style)
         self.assertIn('title.dataset.action = "runtime-errors-move";', script)
         self.assertIn("[data-action='runtime-errors-move']", script)
         self.assertIn("beginRuntimeErrorsGesture", script)

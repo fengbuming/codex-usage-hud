@@ -31,6 +31,7 @@ from .core.runtime_errors import RuntimeErrorEvent
 from .output_speed import format_session_output_speed, output_speed_projection
 from .platforms.active_session import is_new_session_source, is_pending_session_source
 from .platforms.codex_theme import CodexThemeSnapshot
+from .pricing_sync import bundled_official_price_rows
 from . import renderer_catalog
 from . import renderer_activity_projection
 from . import renderer_request_projection
@@ -192,6 +193,9 @@ def payload_from_snapshot(
     settings_payload["default_model_prices"] = {
         name: price.to_dict() for name, price in default_model_prices().items()
     }
+    settings_payload["official_model_prices"] = (
+        settings_payload["pricing_sync"].get("official_prices") or bundled_official_price_rows()
+    )
     settings_payload["provider_registry"] = dict(provider_registry or {})
     settings_payload["app_provider"] = str(app_provider or "")
     # config.toml 顶层 model_provider（新会话默认供应商）的稳定值：与会被活跃

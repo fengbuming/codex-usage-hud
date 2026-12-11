@@ -414,9 +414,9 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                         event_id, thread_id, feature_key, feature_label, process_uuid,
                         first_seen_at, last_seen_at, request_count, classification_state,
                         app_attribution
-                    ) VALUES(?, ?, 'commit_message', '生成提交信息', ?, 1_900, 1_901, 1,
+                    ) VALUES(?, ?, 'commit_message', '生成提交信息', ?, ?, ?, 1,
                              'unattributed', 'provider_turn_metadata')""",
-                    (VISIBLE_ID, VISIBLE_ID, APP_PROCESS),
+                    (VISIBLE_ID, VISIBLE_ID, APP_PROCESS, 1_900, 1_901),
                 )
                 self.assertTrue(scanner._reclassify(
                     connection,
@@ -540,6 +540,69 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             for session in (VISIBLE_ID, RELATED_SESSION_ID):
                 self.assertEqual(store.session_records(session)["recordCount"], 1)
             self.assertFalse(scanner.scan().content_changed)
+
+    def test_mapped_observation_reprices_native_usage_once(self):
+        for arrival in ("native_first", "proxy_first", "without_response_usage", "ambiguous"):
+            with self.subTest(arrival=arrival), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                now = int(time.time())
+                logs, state = root / "logs.sqlite", root / "state.sqlite"
+                turn = UNKNOWN_ID
+                target = "codex_core::session::turn"
+                body = _turn_body(BACKGROUND_ID, "gpt-test", 100, 90).replace("turn_id=turn", f"turn_id={turn}")
+                native = (1, now + 2, target, target, body, BACKGROUND_ID, APP_PROCESS)
+                rows = [] if arrival == "proxy_first" else [native]
+                if arrival == "ambiguous":
+                    rows.append((2, *native[1:]))
+                _create_logs(logs, rows)
+                _create_state(state)
+                store = BackgroundUsageStore(root / "audit.sqlite3")
+                scanner = BackgroundUsageScanner(
+                    logs_path=logs, state_path=state, store=store, provider="custom",
+                    price_table=_prices(), grace_seconds=0, now=lambda: now + 30,
+                    pricing_versions=[
+                        _version("mapped-at-request", model="gpt-mapped", effective_at=now - 10,
+                                 input_price=10, output_price=20),
+                        _version("mapped-after-request", model="gpt-mapped", effective_at=now + 1,
+                                 input_price=100, output_price=200),
+                    ],
+                )
+                if arrival == "native_first":
+                    scanner.scan()
+                    self.assertEqual(store.detail(BACKGROUND_ID)["requests"][0]["model"], "gpt-test")
+                store.record_request(store.path, {
+                    "request_id": "hud-mapped", "thread_id": BACKGROUND_ID, "turn_id": turn,
+                    "feature_key": "memory_consolidation", "prompt": "", "provider": "custom",
+                    "original_model": "gpt-test", "model": "gpt-mapped", "started_at": now,
+                    "session_ids_json": "[]",
+                })
+                response = {"id": "resp_mapped", "model": "different-upstream-alias"}
+                if arrival != "without_response_usage":
+                    response["usage"] = {"input_tokens": 95, "output_tokens": 5}
+                store.complete_request(store.path, "hud-mapped", response)
+                self.assertTrue(scanner.scan().content_changed)
+                if arrival == "proxy_first":
+                    requests = store.detail(BACKGROUND_ID)["requests"]
+                    self.assertEqual([request["model"] for request in requests], ["gpt-mapped"])
+                    with closing(sqlite3.connect(logs)) as db, db:
+                        db.execute(
+                            "INSERT INTO logs(id,ts,target,module_path,feedback_log_body,thread_id,process_uuid) "
+                            "VALUES(?,?,?,?,?,?,?)", native,
+                        )
+                    self.assertTrue(scanner.scan().content_changed)
+                detail = store.detail(BACKGROUND_ID)
+                requests = detail["requests"]
+                if arrival == "ambiguous":
+                    self.assertEqual([request["model"] for request in requests], ["gpt-test", "gpt-test"])
+                else:
+                    self.assertEqual(detail["totalTokens"], 100)
+                    self.assertEqual(len(requests), 1)
+                    request = requests[0]
+                    self.assertEqual(request["model"], "gpt-mapped")
+                    self.assertEqual(request["estimatedInputTokens"], 90)
+                    self.assertEqual(request["priceVersionId"], "mapped-at-request")
+                    self.assertAlmostEqual(detail["estimatedCostUsd"], 0.0011)
+                self.assertFalse(scanner.scan().content_changed)
 
     def test_memory_workdir_hint_matches_only_codex_memory_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1315,7 +1378,33 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 source_columns,
                 {"thread_id", "feature_key", "evidence_source", "observed_at"},
             )
-            self.assertEqual(version, "8")
+            self.assertEqual(version, "9")
+
+    def test_v8_store_migrates_existing_proxy_observations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.sqlite3"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript(
+                    """CREATE TABLE background_request_observations (
+                        request_id TEXT PRIMARY KEY, event_id TEXT NOT NULL DEFAULT '',
+                        thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, feature_key TEXT NOT NULL,
+                        prompt TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+                        started_at INTEGER NOT NULL, completed_at INTEGER,
+                        response_id TEXT NOT NULL DEFAULT '', usage_json TEXT NOT NULL DEFAULT '',
+                        session_ids_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
+                    );
+                    INSERT INTO background_request_observations(
+                        request_id, thread_id, turn_id, feature_key, prompt, provider,
+                        model, started_at, session_ids_json
+                    ) VALUES ('legacy', '', '', 'title_description', '', 'custom', 'gpt-test', 1, '[]');"""
+                )
+            BackgroundUsageStore(path)
+            BackgroundUsageStore.complete_request(path, "legacy", {"model": "upstream-model"})
+            with closing(sqlite3.connect(path)) as db:
+                row = db.execute(
+                    "SELECT model, original_model, matched_request_id FROM background_request_observations"
+                ).fetchone()
+            self.assertEqual(row, ("upstream-model", "", ""))
 
     def test_scan_excludes_sessions_aggregates_requests_and_persists_confirmation(
         self,

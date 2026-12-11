@@ -1790,9 +1790,10 @@ def handle_general_command(
             used_fallback = bool(metadata.get("bundled"))
             download_error = str(metadata.get("download_error") or "").strip()
             preview_payload = preview.to_dict()
+            official_catalog = [price.to_dict() for price in official_prices.values()]
             official_rows = [
-                {**price.to_dict(), "provider": provider, "officialMissing": False}
-                for price in official_prices.values()
+                {**row, "provider": provider, "officialMissing": False}
+                for row in official_catalog
             ] if official else [
                 {**row, "officialMissing": False}
                 for row in preview_payload.get("prices", [])
@@ -1821,6 +1822,8 @@ def handle_general_command(
                     "unread_change_count": len(applied_changes),
                 }
             )
+            if official and not used_fallback:
+                sync["official_prices"] = official_catalog
             ports.save_config(replace(config, pricing_sync=sync))
             status = _status(
                 f"已拉取 {len(fetched)} 个模型价格；确认后才会保存。"
