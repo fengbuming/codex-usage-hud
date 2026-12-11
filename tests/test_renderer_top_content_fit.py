@@ -13,6 +13,7 @@ from codex_usage_hud.renderer_assets.layout_observers import TEXT as OBSERVERS
 
 HARNESS = r'''
 const assert = require('node:assert/strict');
+const backgroundUsageDomain = {positionSessionBackground() {}};
 function style() {
   return {
     removals: 0,

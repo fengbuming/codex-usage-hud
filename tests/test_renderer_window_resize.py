@@ -45,6 +45,7 @@ const px = v => `${v}px`;
 const noop = () => {};
 const resetNativeTitleReveal = noop, invalidateNativeTitleReveal = noop;
 const positionStartupBubble = noop, positionRestReminderBubble = noop;
+const backgroundUsageDomain = {positionSessionBackground: noop};
 let layoutPasses = 0;
 const applyPanelStates = () => { layoutPasses++; }, refreshAllMarquees = noop;
 const budgetDomain = {measureCollapsedProgressStrip: () => ({clipped: false})};

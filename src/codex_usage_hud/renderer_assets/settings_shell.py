@@ -2984,13 +2984,20 @@ _TEXT_PREFIX = r"""
         const prices = settingsProviderPriceSourceTable(settings, provider);
         const normalizedPrices = new Map(Object.entries(prices).map(([key, price]) => [normalizePriceModel(key), price]));
         const patterns = [...normalizedPrices].filter(([key]) => /[*?]/.test(key));
+        const officialRows = Array.isArray(settings?.official_model_prices) ? settings.official_model_prices : [];
+        const officialPrices = new Map(officialRows.map((row) => [
+          normalizePriceModel(row?.model || row?.model_pattern || ""), row,
+        ]));
+        const displayPrice = (row) => {
+          const input = row?.input == null ? NaN : Number(row.input);
+          const output = row?.output == null ? NaN : Number(row.output);
+          return Number.isFinite(input) && Number.isFinite(output) ? { input, output } : null;
+        };
         return models.map((model) => {
           const name = normalizePriceModel(model);
-          const price = Object.hasOwn(prices, model) ? prices[model] : normalizedPrices.get(name)
+          const localPrice = Object.hasOwn(prices, model) ? prices[model] : normalizedPrices.get(name)
             || patterns.find(([key]) => priceModelPatternMatches(key, name))?.[1];
-          const input = price?.input == null ? NaN : Number(price.input);
-          const output = price?.output == null ? NaN : Number(price.output);
-          return { model, price: Number.isFinite(input) && Number.isFinite(output) ? { input, output } : null };
+          return { model, price: displayPrice(localPrice) ?? displayPrice(officialPrices.get(name)) };
         }).sort((a, b) => {
           if (a.price && b.price) return a.price.input - b.price.input || a.price.output - b.price.output || a.model.localeCompare(b.model);
           if (a.price || b.price) return a.price ? -1 : 1;
@@ -3120,6 +3127,7 @@ _TEXT_PREFIX = r"""
         };
         providerBackgroundPickers.set(layer, state);
         entry.addEventListener("click", () => {
+          syncProviderBackgroundPicker(layer);
           state.show(true);
           back.focus();
         });

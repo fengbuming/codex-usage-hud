@@ -1,7 +1,11 @@
+import json
 import subprocess
 
+from codex_usage_hud.config import UserConfig
+from codex_usage_hud.core.parser import ParsedSession
 from codex_usage_hud.renderer_assets.model_picker import TEXT as MODEL_PICKER
 from codex_usage_hud.renderer_assets.settings_shell import TEXT as SETTINGS
+from codex_usage_hud.renderer_payload_builder import payload_from_snapshot
 
 
 def run_js(script):
@@ -28,6 +32,55 @@ assert.deepEqual(actual.map(x=>x.model), ['vendor/free','lower','higher-output',
 assert.deepEqual(actual[0].price, {input:0,output:0});
 assert.equal(actual.at(-1).price, null);
 """)
+
+
+def test_background_picker_uses_official_prices_across_providers():
+    config = UserConfig.from_dict({
+        "pricing_sync": {
+            "scope_provider": "different-provider",
+            "official_prices": [
+                {"model": "gpt-6.2-sol", "input": 3, "output": 4},
+                {"model": "gpt-6-astra", "input": 8, "output": 9},
+            ],
+            "pending_prices": [{"model": "vendor-only", "input": 5, "output": 6}],
+        },
+    })
+    settings = payload_from_snapshot(ParsedSession(), settings=config).settings
+    start = SETTINGS.index("      function providerBackgroundOptions(")
+    end = SETTINGS.index("      const backgroundModelTaskLabels", start)
+    run_js(r"""
+const assert = require('node:assert/strict');
+const settingsProviderPriceSourceTable = () => ({
+  'gpt-6-astra': {input:0,output:0},
+  'gpt-6.2-sol': {input:null,output:2},
+});
+const normalizePriceModel = model => String(model).toLowerCase().split('/').at(-1);
+""" + SETTINGS[start:end] + f"\nconst settings = {json.dumps(settings)};\n" + r"""
+const prices = providerBackgroundOptions(['vendor/gpt-6.2-sol','gpt-6-astra','vendor-only'], 'demo', settings);
+assert.deepEqual(prices, [
+  {model:'gpt-6-astra',price:{input:0,output:0}},
+  {model:'vendor/gpt-6.2-sol',price:{input:3,output:4}},
+  {model:'vendor-only',price:null},
+]);
+""")
+
+
+def test_renderer_official_prices_use_bundled_or_legacy_snapshot():
+    default_settings = payload_from_snapshot(ParsedSession()).settings
+    assert any(row["model"] == "gpt-6.2-sol" for row in default_settings["official_model_prices"])
+
+    cached = {"model": "gpt-6.2-sol", "input": 3, "output": 4}
+    config = UserConfig.from_dict({
+        "pricing_sync": {
+            "source_hash": "official-snapshot",
+            "pending_prices": [
+                cached,
+                {"model": "vendor-only", "officialMissing": True},
+            ],
+        },
+    })
+    settings = payload_from_snapshot(ParsedSession(), settings=config).settings
+    assert settings["official_model_prices"] == [cached]
 
 
 def test_background_failure_picker_uses_model_select_without_duplicate_input():

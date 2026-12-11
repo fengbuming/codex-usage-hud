@@ -29,7 +29,7 @@ DEFAULT_IMPORT_DAYS = 30
 DEFAULT_GRACE_SECONDS = 8.0
 UNKNOWN_FEATURE_KEY = "unknown"
 UNKNOWN_FEATURE_LABEL = "未知后台任务"
-BACKGROUND_USAGE_SCHEMA_VERSION = 8
+BACKGROUND_USAGE_SCHEMA_VERSION = 9
 PROVIDER_PROMPT_EVIDENCE_SOURCE = "provider_prompt_signature"
 PROVIDER_METADATA_EVIDENCE_SOURCE = "provider_turn_metadata"
 REQUEST_SPLIT_REPAIR_METADATA_KEY = "request_split_repair_v1"
@@ -678,6 +678,8 @@ class BackgroundUsageStore:
                     prompt TEXT NOT NULL,
                     provider TEXT NOT NULL,
                     model TEXT NOT NULL,
+                    original_model TEXT NOT NULL DEFAULT '',
+                    matched_request_id TEXT NOT NULL DEFAULT '',
                     started_at INTEGER NOT NULL,
                     completed_at INTEGER,
                     response_id TEXT NOT NULL DEFAULT '',
@@ -793,6 +795,7 @@ class BackgroundUsageStore:
                 INSERT OR IGNORE INTO metadata(key, value) VALUES('revision', '0');
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
             columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(background_events)")
@@ -807,6 +810,14 @@ class BackgroundUsageStore:
                     "ALTER TABLE background_events "
                     "ADD COLUMN association_kind TEXT NOT NULL DEFAULT ''"
                 )
+            observation_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(background_request_observations)")
+            }
+            for column in ("original_model", "matched_request_id"):
+                if column not in observation_columns:
+                    connection.execute(
+                        f"ALTER TABLE background_request_observations ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                    )
             request_columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(background_requests)")
@@ -1007,12 +1018,12 @@ class BackgroundUsageStore:
             db.execute(
                 """INSERT OR IGNORE INTO background_request_observations(
                     request_id, thread_id, turn_id, feature_key, prompt, provider,
-                    model, started_at, session_ids_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    model, started_at, session_ids_json, original_model
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 tuple(observation[key] for key in (
                     "request_id", "thread_id", "turn_id", "feature_key", "prompt",
                     "provider", "model", "started_at", "session_ids_json",
-                )),
+                )) + (observation.get("original_model", ""),),
             )
         path.with_name(BACKGROUND_REQUEST_SIGNAL).touch()
 
@@ -1028,7 +1039,8 @@ class BackgroundUsageStore:
         with closing(sqlite3.connect(path, timeout=2)) as db, db:
             db.execute(
                 """UPDATE background_request_observations SET completed_at=?, response_id=?,
-                    usage_json=?, status=?, model=COALESCE(NULLIF(?, ''), model) WHERE request_id=?""",
+                    usage_json=?, status=?, model=CASE WHEN original_model=''
+                        THEN COALESCE(NULLIF(?, ''), model) ELSE model END WHERE request_id=?""",
                 (int(time.time()), str(payload.get("id") or "")[:256],
                  json.dumps(usage) if usage else "", str(payload.get("status") or "completed")[:32],
                  str(payload.get("model") or "")[:200], request_id),
@@ -1795,6 +1807,7 @@ class BackgroundUsageScanner:
                     )
                 content_changed |= self._recover_attributed_turns(target, source, visible, child_threads, now_ts)
                 content_changed |= self._import_compaction_usage(target, visible, child_threads)
+                content_changed |= self._repair_missing_input_splits_if_needed(target)
                 content_changed |= self._import_observed_requests(target, visible, child_threads)
                 content_changed |= self._recover_memory_sessions(target, visible, child_threads)
                 unknown_thread_ids = [
@@ -1822,7 +1835,6 @@ class BackgroundUsageScanner:
                             batch,
                         )
                     )
-                content_changed |= self._repair_missing_input_splits_if_needed(target)
                 content_changed |= self._reclassify(
                     target,
                     visible=visible,
@@ -2021,7 +2033,7 @@ class BackgroundUsageScanner:
 
         changed = False
         observations = target.execute("SELECT * FROM background_request_observations ORDER BY started_at, request_id").fetchall()
-        matched_native_requests: set[str] = set()
+        matched_native_requests = {row["matched_request_id"] for row in observations if row["matched_request_id"]}
         for observation in observations:
             worker, turn = observation["thread_id"], observation["turn_id"]
             identity = worker
@@ -2050,37 +2062,73 @@ class BackgroundUsageScanner:
                     (identity, session, CODEX_SESSION_ASSOCIATION),
                 )
                 changed |= inserted.rowcount > 0
-            if not observation["usage_json"] and observation["status"] != "completed":
+            if observation["matched_request_id"]:
                 continue
-            if not observation["usage_json"] and feature != "prewarm":
+            original_model = observation["original_model"]
+            has_usage = bool(observation["usage_json"])
+            completed_without_usage = observation["status"] == "completed" and (
+                feature == "prewarm" or bool(original_model and turn)
+            )
+            if not has_usage and not completed_without_usage:
                 continue
-            usage = json.loads(observation["usage_json"]) if observation["usage_json"] else {"input_tokens": 0, "output_tokens": 0}
+            usage = json.loads(observation["usage_json"]) if has_usage else {"input_tokens": 0, "output_tokens": 0}
             input_tokens, output_tokens = usage["input_tokens"], usage["output_tokens"]
             details = usage.get("input_tokens_details")
             cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
             cached = cached if type(cached) is int and 0 <= cached <= input_tokens else 0
             request_id = "proxy:" + observation["request_id"]
+            model = observation["model"]
+            provider = observation["provider"]
+            if original_model and not provider:
+                provider = self.provider
             # Native logs remain the canonical record when the same response is logged later.
-            native_candidates = target.execute(
-                """SELECT request_id FROM background_requests WHERE event_id=? AND source_log_id>0
-                    AND (?='' OR turn_id=?) AND total_tokens=? AND model=?
+            total_tokens = input_tokens + output_tokens if has_usage or feature == "prewarm" else None
+            native_candidates = [row for row in target.execute(
+                """SELECT request_id, estimated_input_tokens, estimated_cached_tokens, estimated_output_tokens
+                    FROM background_requests WHERE event_id=? AND source_log_id>0
+                    AND (?='' OR turn_id=?) AND (? IS NULL OR total_tokens=?) AND model IN (?, ?)
                     AND occurred_at BETWEEN ? AND ? ORDER BY source_log_id""",
-                (identity, turn, turn, input_tokens + output_tokens, observation["model"],
+                (identity, turn, turn, total_tokens, total_tokens, model, original_model or model,
                  timestamp - 5, (observation["completed_at"] or timestamp) + 5),
-            ).fetchall()
-            native = next((row[0] for row in native_candidates if row[0] not in matched_native_requests), None)
-            if native:
-                matched_native_requests.add(native)
-                deleted = target.execute("DELETE FROM background_requests WHERE request_id=?", (request_id,))
-                if deleted.rowcount:
+            ) if row["request_id"] not in matched_native_requests]
+            if original_model and len(native_candidates) > 1:
+                # More than one native row fits. Keep the native usage without guessing which to reprice.
+                if target.execute("DELETE FROM background_requests WHERE request_id=?", (request_id,)).rowcount:
                     self._refresh_event_totals(target, identity)
                     changed = True
+                continue
+            if native_candidates:
+                native = native_candidates[0]
+                native_id = native["request_id"]
+                matched_native_requests.add(native_id)
+                if original_model:
+                    cost, snapshot = self._estimate_request_cost(
+                        model=model, input_tokens=native["estimated_input_tokens"],
+                        cached_input_tokens=native["estimated_cached_tokens"],
+                        output_tokens=native["estimated_output_tokens"], provider=provider, occurred_at=timestamp,
+                    )
+                    status, version = _snapshot_metadata(snapshot)
+                    target.execute(
+                        """UPDATE background_requests SET model=?, estimated_cost_usd=?, price_snapshot_json=?,
+                            price_status=?, price_version_id=? WHERE request_id=?""",
+                        (model, cost, _snapshot_json(snapshot), status, version, native_id),
+                    )
+                    target.execute(
+                        "UPDATE background_request_observations SET matched_request_id=? WHERE request_id=?",
+                        (native_id, observation["request_id"]),
+                    )
+                deleted = target.execute("DELETE FROM background_requests WHERE request_id=?", (request_id,))
+                if original_model or deleted.rowcount:
+                    self._refresh_event_totals(target, identity)
+                    changed = True
+                continue
+            if total_tokens is None:
                 continue
             if target.execute("SELECT 1 FROM background_requests WHERE request_id=?", (request_id,)).fetchone():
                 continue
             cost, snapshot = self._estimate_request_cost(
-                model=observation["model"], input_tokens=input_tokens, cached_input_tokens=cached,
-                output_tokens=output_tokens, provider=observation["provider"], occurred_at=timestamp,
+                model=model, input_tokens=input_tokens, cached_input_tokens=cached,
+                output_tokens=output_tokens, provider=provider, occurred_at=timestamp,
             )
             status, version = _snapshot_metadata(snapshot)
             log_id = target.execute("SELECT MIN(source_log_id) FROM background_requests").fetchone()[0] or 0
