@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-11-19T12:07:36.745459Z",
+  "checked_at": "2026-12-12T05:52:37.801567Z",
   "currency": "USD",
   "prices": [
     {
@@ -8,8 +8,8 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 8.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
-      "model": "gpt-6.2-astra",
+      "last_seen_at": "2026-12-12T05:52:37.801567Z",
+      "model": "gpt-6.3-astra",
       "output": 40.0,
       "reasoning": 40.0,
       "unit": "USD_per_1M_tokens"
@@ -20,7 +20,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 2.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-12T05:52:37.801567Z",
       "model": "gpt-6.2-sol",
       "output": 10.0,
       "reasoning": 10.0,
@@ -32,7 +32,7 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 1.0,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-12T05:52:37.801567Z",
       "model": "gpt-6.1-terra",
       "output": 5.0,
       "reasoning": 5.0,
@@ -44,10 +44,22 @@
       "catalog_status": "active",
       "currency": "USD",
       "input": 0.1,
-      "last_seen_at": "2026-11-19T12:07:36.745459Z",
+      "last_seen_at": "2026-12-12T05:52:37.801567Z",
       "model": "gpt-6-luna",
       "output": 0.5,
       "reasoning": 0.5,
+      "unit": "USD_per_1M_tokens"
+    },
+    {
+      "cache_write": 10.0,
+      "cached_input": 0.4,
+      "catalog_status": "historical",
+      "currency": "USD",
+      "input": 8.0,
+      "last_seen_at": "2026-12-11T10:14:57.384653Z",
+      "model": "gpt-6.2-astra",
+      "output": 40.0,
+      "reasoning": 40.0,
       "unit": "USD_per_1M_tokens"
     },
     {
@@ -151,11 +163,11 @@
   "schema_version": 2,
   "sources": [
     {
-      "sha256": "e246b27bf3e11101bf6ff6cb6f8a905f00418f7793ffadd09149b44750c9ff15",
+      "sha256": "f1c677c883222f4351bf18b03fe3c12c34466a6eb96298cf7875446cbd6d01b7",
       "url": "https://developers.openai.com/api/docs/models"
     },
     {
-      "sha256": "16216d4af21e18323228e826b58c8f03a2c9fe1254c08c263c873412828d41bf",
+      "sha256": "fe3d0392fc6a36af1eff5e3a1bf290d0ce8d9e6ff24348560e484c34ecd18d9b",
       "url": "https://platform.openai.com/docs/pricing"
     }
   ],
