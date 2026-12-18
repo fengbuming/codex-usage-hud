@@ -45,6 +45,7 @@ const px = v => `${v}px`;
 const noop = () => {};
 const resetNativeTitleReveal = noop, invalidateNativeTitleReveal = noop;
 const positionStartupBubble = noop, positionRestReminderBubble = noop;
+const backgroundUsageDomain = {positionSessionBackground: noop};
 let layoutPasses = 0;
 const applyPanelStates = () => { layoutPasses++; }, refreshAllMarquees = noop;
 const budgetDomain = {measureCollapsedProgressStrip: () => ({clipped: false})};
@@ -585,7 +586,7 @@ const composerElement = () => ({getBoundingClientRect: () => composerRect});
 const titleRect = {left: 360, right: 620, top: 50, bottom: 72, width: 260, height: 22};
 const title = {
   getBoundingClientRect: () => titleRect,
-  closest: () => null,
+  closest: selector => selector.includes('aria-haspopup') ? titleMenu : null,
   textContent: 'A long native conversation title with more text',
 };
 const settingsButton = {
@@ -610,7 +611,15 @@ const sidePanelButton = {
   textContent: '',
 };
 const header = {
-  querySelectorAll: selector => selector.startsWith('button') ? [settingsButton, moreButton, sidePanelButton] : [title],
+  querySelectorAll: selector => selector.startsWith('button')
+    ? [titleMenu, settingsButton, moreButton, sidePanelButton] : [title],
+};
+const titleMenu = {
+  ...settingsButton,
+  matches: selector => selector.includes('aria-haspopup'),
+  contains: node => node === title,
+  textContent: title.textContent,
+  getBoundingClientRect: () => ({...titleRect, right: 652, width: 652 - titleRect.left}),
 };
 """
     slot_logic = ANCHORS[
@@ -629,6 +638,10 @@ assert.ok(slot.right > composerRect.right + 100, JSON.stringify({slot, composerR
 assert.equal(slot.right, moreButton.getBoundingClientRect().left - 10);
 assert.ok(slot.right > settingsButton.getBoundingClientRect().right);
 assert.ok(slot.right <= headerRect.right - 8);
+// All three tabs fit only when the HUD can use part of the long title.
+const threeTabWidth = 440;
+assert.ok(slot.width >= threeTabWidth);
+assert.ok(slot.right - titleMenu.getBoundingClientRect().right < threeTabWidth);
 
 // Desktop also calls this right-side menu 'Chat actions'. It must never be
 // mistaken for a left-side control that would consume the entire HUD slot.
@@ -650,6 +663,7 @@ assert.equal(topTitlebarSlot(header, headerRect).right, 938);
 headerRect.right = 980; headerRect.width = 688;
 topSlotCache = null;
 assert.equal(topTitlebarSlot(header, headerRect).right, 938);
+
 """
     result = subprocess.run(
         ["node", "--input-type=commonjs", "-"],

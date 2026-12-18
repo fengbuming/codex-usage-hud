@@ -80,6 +80,7 @@ TEXT = r"""
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
         if (!panel) return;
         if (panel.dataset.awaitingChrome === "true") return;
+        if (panel.dataset.nativeTitleReveal === "true") return;
         const wasExpanded = panel.dataset.expanded === "true";
         if (wasExpanded && !forceCollapsed) return;
         if (wasExpanded) panel.dataset.expanded = "false";

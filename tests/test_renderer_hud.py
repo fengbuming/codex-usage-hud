@@ -1834,6 +1834,56 @@ assert.equal(pending.isNew, false);
             open_click_contract,
         )
         self.assertNotIn('renderSettingsModal("backgroundUsage")', open_click_contract)
+        self.assertIn(
+            "backgroundUsageDomain.openSessionBackgroundRecord(root, action.dataset.eventId)",
+            open_click_contract,
+        )
+        rows_start = script.index("function syncSessionBackground")
+        rows_end = script.index("function toggleSessionBackground", rows_start)
+        rows = script[rows_start:rows_end]
+        self.assertIn('data-action="session-background-open-record"', rows)
+        self.assertIn('<span aria-hidden="true">&gt;</span>', rows)
+        self.assertNotIn('aria-expanded=', rows)
+        self.assertNotIn("codex-usage-hud-session-background-detail", script)
+
+    def test_session_background_record_opens_the_selected_usage_event(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is needed to execute the session background action")
+        script = renderer_hud.RENDERER_HUD_SCRIPT
+        start = script.index("function openSessionBackgroundRecord")
+        end = script.index("function markBackgroundUsageEventViewed", start)
+        probe = r"""
+const assert = require("node:assert/strict");
+const root = {};
+const payload = { sessionId: "chat", records: [{ eventId: "older" }, { eventId: "newer" }] };
+let sessionBackground = { sessionId: "previous-chat" };
+const currentPayload = () => payload;
+const sessionBackgroundNotification = (value) => value;
+const events = [];
+const closeSessionBackground = (clickedRoot, restoreFocus) => {
+  assert.equal(clickedRoot, root);
+  assert.equal(restoreFocus, true);
+  sessionBackground = null;
+  events.push("close");
+};
+const submitSettingsCommand = (command) => {
+  events.push(command);
+  return true;
+};
+""" + script[start:end] + r"""
+openSessionBackgroundRecord(root, "older");
+sessionBackground = { sessionId: "chat" };
+openSessionBackgroundRecord(root, "missing");
+assert.deepEqual(events, []);
+openSessionBackgroundRecord(root, "older");
+assert.deepEqual(events, ["close", { action: "openBackgroundUsage", eventId: "older" }]);
+"""
+        result = subprocess.run(
+            [node, "-"], input=probe, capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_session_management_is_the_only_storage_settings_surface(self) -> None:
         script = renderer_hud.RENDERER_HUD_SCRIPT
 

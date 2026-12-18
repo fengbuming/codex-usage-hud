@@ -159,7 +159,7 @@ def reduce_event(
             plan.request_domains("settings", "sessionCleanup", force_fast=True)
         elif action == "usageInsightsRefresh":
             plan.request_domains("settings", "usageInsights", force_fast=True)
-        elif action == "openBackgroundUsageFromInsights":
+        elif action in {"openBackgroundUsage", "openBackgroundUsageFromInsights"}:
             plan.request_background_usage()
             plan.request_domains("backgroundUsage", force_fast=True)
         elif action == "dismissWarningsToday":

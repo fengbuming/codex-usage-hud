@@ -504,6 +504,7 @@ def upstream():
                 mode = self.path.split("/")[2]
                 result = {
                     "status": "completed",
+                    "usage": {"input_tokens": 12, "output_tokens": 5},
                     "output": [{
                         "type": "message", "role": "assistant",
                         "content": [{"type": "output_text", "text": json.dumps({
@@ -511,6 +512,8 @@ def upstream():
                         })}],
                     }],
                 }
+                if mode == "sse":
+                    result["model"] = "upstream-model"
                 payload = json.dumps(result).encode()
                 if mode == "sse":
                     event = {"type": "response.completed", "response": result}
@@ -824,6 +827,7 @@ def test_first_title_result_records_only_deduplicated_fingerprint(
     server, calls, _, _ = upstream
     endpoint = urlsplit(relay.route({
         "base_url": f"http://127.0.0.1:{server.server_port}/title-result/{mode}/v1",
+        "background_model_mappings": {"gpt-test": "mapped-model"},
     }, tmp_path / "config.toml"))
     worker_id = "01a1870b-7d0e-7c81-a578-6625e4a23103"
     first_message = "Restore title association"
@@ -844,12 +848,20 @@ def test_first_title_result_records_only_deduplicated_fingerprint(
             response = client.getresponse()
             assert response.status == 200
             assert b"Fix title association" in response.read()
-        assert calls[-1][2] == body
+        forwarded = json.loads(calls[-1][2])
+        assert forwarded == {
+            **json.loads(body), "model": "mapped-model" if source == "thread_title" else "gpt-test",
+        }
 
     with closing(sqlite3.connect(store.path)) as db:
         records = db.execute("SELECT * FROM background_title_results").fetchall()
+        observations = db.execute(
+            "SELECT requested_model, model, status FROM background_request_observations"
+        ).fetchall()
     expected = [(worker_id, title_result_fingerprint(first_message, "Fix title association"))] if source == "thread_title" else []
     assert records == expected
+    actual_model = "upstream-model" if mode == "sse" else "mapped-model"
+    assert observations == ([("gpt-test", actual_model, "completed")] * 2 if expected else [])
     assert (tmp_path / BACKGROUND_TITLE_RESULT_SIGNAL).is_file() == bool(expected)
 
 

@@ -803,10 +803,10 @@ TEXT = r"""
         backgroundUsageDomain.closeSessionBackground(root, true);
         return;
       }
-      if (action.dataset.action === "session-background-detail") {
+      if (action.dataset.action === "session-background-open-record") {
         event.preventDefault();
         event.stopPropagation();
-        void backgroundUsageDomain.selectSessionBackground(root, action.dataset.eventId);
+        backgroundUsageDomain.openSessionBackgroundRecord(root, action.dataset.eventId);
         return;
       }
       if (action.dataset.action === "background-usage-policy") {

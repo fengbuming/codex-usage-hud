@@ -7683,6 +7683,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   function createBackgroundUsageDomain(ctx, shared) {
       let backgroundUsagePolicySeq = 0;
       let backgroundUsagePolicyTimeoutId = 0;
+      let backgroundUsageJumpEventId = "";
       let sessionBackground = null;
       let sessionBackgroundTotals = null;
       let gitMutationCache = null;
@@ -7880,9 +7881,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
 
       function closeSessionBackground(root, restoreFocus = false) {
         if (!sessionBackground) return false;
-        const { anchor, timeout } = sessionBackground;
+        const { anchor } = sessionBackground;
         sessionBackground = null;
-        if (timeout) ctx.lifecycle.clearTimeout(timeout);
         const popup = root.querySelector("[data-session-background]");
         if (popup) popup.hidden = true;
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) =>
@@ -7891,14 +7891,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return true;
       }
 
-      function syncSessionBackground(root, notification, payload, focusAction = "") {
+      function syncSessionBackground(root, notification, payload) {
         const popup = root.querySelector("[data-session-background]");
         if (!popup || !sessionBackground || !notification) return;
         const body = popup.querySelector("[data-session-background-body]");
         const state = sessionBackground;
         const session = sessionBackgroundTotals?.sessionId === payload?.sessionId
           ? sessionBackgroundTotals.details || {} : {};
-        const selected = state.eventId && notification.records.some((record) => record.eventId === state.eventId);
         const summary = `<div class="codex-usage-hud-session-background-summary"><strong>${escapeHtml(session.sessionCost || "—")}</strong>
           <span>会话估算</span><span>${escapeHtml(session.sessionTokens || "—")} tokens</span></div>`;
         const rows = notification.records.map((record) => {
@@ -7907,32 +7906,20 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           const association = record.associationKind === "title_request_and_result" ? " · 生成结果匹配"
             : ["exact_first_user_message", "title_generation_window", "renderer_git_action"].includes(record.associationKind)
               ? " · 推定关联" : "";
-          const active = selected && state.eventId === record.eventId;
-          const requests = active && Array.isArray(state.detail?.requests) ? state.detail.requests : [];
-          const shownRequests = requests.slice(-20);
-          const detail = !active ? "" : `<div class="codex-usage-hud-session-background-detail" role="status">${
-            state.error ? escapeHtml(state.error)
-            : !state.detail ? "正在读取请求明细…"
-            : shownRequests.length ? (requests.length > shownRequests.length ? `最近 ${shownRequests.length} 次请求` : "") + shownRequests.map((request) => `<div><span>${escapeHtml(backgroundUsageTime(request.occurredAt, { compact: true }))}</span>
-              <span>${escapeHtml(request.model || "未知模型")}</span>
-              <span>${escapeHtml(humanizeTokens(request.totalTokens || 0))} tokens</span>
-              <span>${escapeHtml(backgroundUsageFormatCost(request.estimatedCostUsd))}</span></div>`).join("")
-            : "没有可用请求明细。"
-          }</div>`;
-          return `<button type="button" data-action="session-background-detail" data-event-id="${escapeHtml(record.eventId)}" aria-expanded="${!!active}">
+          return `<button type="button" data-action="session-background-open-record" data-event-id="${escapeHtml(record.eventId)}">
             <span><strong>${record.unread ? '<i aria-label="未查看"></i>' : ""}${escapeHtml(record.featureLabel)}</strong>
               <small>${escapeHtml(time)} · ${escapeHtml(models)} · ${escapeHtml(humanizeTokens(record.totalTokens || 0))} tokens${association}</small></span>
-            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">${active ? "⌄" : "›"}</span></span>
-          </button>${detail}`;
+            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">&gt;</span></span>
+          </button>`;
         }).join("");
         const markup = summary + `<div class="codex-usage-hud-session-background-heading">关联后台记录 · ${Number(notification.recordCount).toLocaleString()} 条
           ${notification.recordCount > notification.records.length ? `<small>最近 ${notification.records.length} 条</small>` : ""}</div>` + rows;
         if (state.markup !== markup) {
-          const focusId = focusAction || document.activeElement?.closest?.('[data-action="session-background-detail"]')?.dataset.eventId;
+          const focusId = document.activeElement?.closest?.('[data-action="session-background-open-record"]')?.dataset.eventId;
           body.innerHTML = markup;
           state.markup = markup;
           if (focusId) {
-            Array.from(body.querySelectorAll('[data-action="session-background-detail"]'))
+            Array.from(body.querySelectorAll('[data-action="session-background-open-record"]'))
               .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
           }
           positionSessionBackground(root);
@@ -7945,57 +7932,20 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const notification = sessionBackgroundNotification(payload);
         const popup = root.querySelector("[data-session-background]");
         if (!notification?.records.length || !popup) return;
-        sessionBackground = { sessionId: notification.sessionId, anchor, eventId: "", requestId: "", timeout: 0 };
+        sessionBackground = { sessionId: notification.sessionId, anchor };
         anchor.setAttribute("aria-expanded", "true");
         popup.hidden = false;
         syncSessionBackground(root, notification, payload);
         popup.querySelector('[data-action="session-background-close"]').focus({ preventScroll: true });
       }
 
-      async function selectSessionBackground(root, eventId) {
-        const payload = currentPayload();
-        const notification = sessionBackgroundNotification(payload);
-        const current = sessionBackground;
-        if (!current || notification?.sessionId !== current.sessionId) return;
+      function openSessionBackgroundRecord(root, eventId) {
+        const notification = sessionBackgroundNotification(currentPayload());
+        if (!sessionBackground || notification?.sessionId !== sessionBackground.sessionId) return;
         if (!notification.records.some((record) => record.eventId === eventId)) return;
-        if (current.timeout) ctx.lifecycle.clearTimeout(current.timeout);
-        const state = { ...current, eventId: current.eventId === eventId ? "" : eventId, timeout: 0, requestId: "", detail: null, error: "" };
-        sessionBackground = state;
-        syncSessionBackground(root, notification, payload, eventId);
-        if (!state.eventId) return;
-        function finish(detail, error = "") {
-          const latest = currentPayload();
-          const records = sessionBackgroundNotification(latest);
-          if (sessionBackground !== state || records?.sessionId !== state.sessionId) return;
-          if (state.timeout) ctx.lifecycle.clearTimeout(state.timeout);
-          Object.assign(state, { detail, error, timeout: 0, requestId: "" });
-          syncSessionBackground(root, records, latest);
-        }
-        state.finish = finish;
-        state.requestId = submitBackgroundUsageCommand("backgroundUsageDetail", { eventId, markViewed: true });
-        if (state.requestId) {
-          state.timeout = ctx.lifecycle.timeout("session_background", () => finish(null, "请求明细读取超时。"), backgroundUsageRequestTimeoutMs);
-          return;
-        }
-        try {
-          const url = backgroundUsageEndpoint("/detail");
-          if (!url) throw new Error("后台用量桥接未连接。");
-          url.searchParams.set("eventId", eventId);
-          const confirmation = await fetchBackgroundUsageWithTimeout(backgroundUsageEndpoint("/confirm").toString(), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ eventId }),
-          });
-          if (!confirmation.ok || (await confirmation.json())?.status !== "ok") {
-            throw new Error("标记已读失败。");
-          }
-          if (sessionBackground !== state) return;
-          const result = await fetchBackgroundUsageWithTimeout(url.toString());
-          const data = await result.json();
-          if (!result.ok || data?.status !== "ok") throw new Error(data?.message || "请求明细读取失败。");
-          finish(data.backgroundUsageDetail);
-        } catch (error) {
-          finish(null, error?.name === "AbortError" ? "请求明细读取超时。" : error.message);
+        closeSessionBackground(root, true);
+        if (!submitSettingsCommand({ action: "openBackgroundUsage", eventId }, "", { quiet: true })) {
+          renderSettingsModal("backgroundUsage", "无法打开所选后台记录。");
         }
       }
 
@@ -8455,6 +8405,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const ranking = panel.querySelector("[data-overview-rank-mode]");
         if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey) || 0;
         if (ranking) ranking.scrollTop = backgroundUsageRankScrollTops.get(filterKey + ranking.dataset.overviewRankMode) || 0;
+        if (backgroundUsageJumpEventId !== backgroundUsageState.selectedEventId) backgroundUsageJumpEventId = "";
+        if (backgroundUsageJumpEventId) {
+          const row = content?.querySelector('[data-action="background-usage-select"][aria-expanded="true"]');
+          if (row?.dataset.eventId === backgroundUsageJumpEventId) {
+            backgroundUsageJumpEventId = "";
+            row.scrollIntoView({ block: "start" });
+            row.focus({ preventScroll: true });
+          }
+        }
       }
 
       function clearBackgroundUsageRequestTimeout(kind) {
@@ -8937,10 +8896,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             return;
           }
           if (kind === "detail") {
-            if (requestId && requestId === sessionBackground?.requestId && response.eventId === sessionBackground.eventId) {
-              sessionBackground.finish(response.payload, responseError);
-              return;
-            }
             if (requestId !== backgroundUsageState.detailRequestId) return;
             if (String(response.eventId || "") !== backgroundUsageState.selectedEventId) return;
             clearBackgroundUsageRequestTimeout("detail");
@@ -8980,9 +8935,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             backgroundUsageState.feature = "";
             backgroundUsageState.model = "";
             backgroundUsageState.selectedSessionId = "";
-            const opened = response?.payload?.selectedDetail || response?.payload?.events?.find(
-              (record) => record.eventId === response.eventId,
-            );
+            const eventId = String(response.eventId || openEventId || response?.payload?.selectedEventId || "");
+            const preview = backgroundUsageSelectedDetail(response.payload, eventId);
+            const opened = preview || response?.payload?.events?.find((record) => record.eventId === eventId);
             backgroundUsageState.scope = opened?.classificationState === "source_pending"
               ? "source_pending" : "background";
             if (backgroundUsageState.scope === "background" && opened?.featureKey) {
@@ -8996,16 +8951,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
               Number(response?.payload?.revision ?? payload?.backgroundUsageRevision ?? 0),
             );
             backgroundUsageState.loadedFilterKey = "";
-            backgroundUsageState.selectedEventId = String(
-              response?.payload?.selectedEventId
-              || response.eventId
-              || openEventId
-              || "",
-            );
-            backgroundUsageState.detail = backgroundUsageSelectedDetail(
-              response.payload,
-              backgroundUsageState.selectedEventId,
-            );
+            backgroundUsageState.selectedEventId = eventId;
+            backgroundUsageJumpEventId = backgroundUsageState.selectedEventId;
+            backgroundUsageState.detail = preview;
             backgroundUsageState.promptExpanded = false;
             backgroundUsageState.error = responseError;
             const hasPreview = !!backgroundUsageState.detail;
@@ -9037,6 +8985,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           backgroundUsageState.model = "";
           backgroundUsageState.selectedSessionId = "";
           backgroundUsageState.selectedEventId = openEventId;
+          backgroundUsageJumpEventId = openEventId;
           backgroundUsageState.data = null;
           backgroundUsageState.detail = null;
           backgroundUsageState.loadedRevision = -1;
@@ -9094,7 +9043,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       updateSessionBackgroundTotals,
       toggleSessionBackground,
       closeSessionBackground,
-      selectSessionBackground,
+      openSessionBackgroundRecord,
       positionSessionBackground,
       markBackgroundUsageEventViewed,
       backgroundUsageTime,
@@ -20367,8 +20316,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             display: block;
             overflow-wrap: anywhere;
           }
-          #${rootId} .codex-usage-hud-session-background small,
-          #${rootId} .codex-usage-hud-session-background-detail {
+          #${rootId} .codex-usage-hud-session-background small {
             color: var(--codex-usage-hud-muted);
             font-size: 11px;
           }
@@ -20379,17 +20327,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             margin-right: 5px;
             border-radius: 50%;
             background: var(--codex-usage-hud-warning);
-          }
-          #${rootId} .codex-usage-hud-session-background-detail {
-            padding: 6px 12px;
-            background: var(--codex-usage-hud-surface);
-          }
-          #${rootId} .codex-usage-hud-session-background-detail > div {
-            display: flex;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 4px 8px;
-            padding-block: 4px;
           }
           #${rootId} .codex-usage-hud-handle {
             cursor: grab;
@@ -28331,6 +28268,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         panel.style.width = style.width;
         panel.style.left = style.left;
         panel.style.right = style.right;
+        panel.style.visibility = style.visibility;
         nativeTitleRevealPanelStyle = null;
         return true;
       }
@@ -28420,40 +28358,14 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && point.y >= rect.top && point.y < rect.bottom;
       }
 
-      function measureNativeTitleText() {
-        // New Desktop builds render the title in the main chat toolbar,
-        // outside the shell header's (now empty) anchor surface.
-        const toolbarTitle = document.querySelector(
-          '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
-        );
-        const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
-        if (!visible(header)) return null;
-        const candidates = Array.from(header.querySelectorAll([
-          "[data-thread-title]",
-          "[data-testid*='thread-title' i]",
-          "[data-testid*='conversation-title' i]",
-          ".truncate", "h1", "h2",
-        ].join(", "))).filter((node) => (
-          visible(node) && !node.closest(`#${rootId}`) && normalize(node.textContent)
-        ));
-        const titles = candidates.filter((node) => !candidates.some((other) => (
-          other !== node && node.contains(other)
-        )));
-        // Ambiguous chrome must never make an unrelated HUD disappear.
-        if (titles.length !== 1) return null;
-        const title = titles[0];
-        const observed = [header, title];
-        if (observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
-          nativeTitleRevealObserver?.disconnect();
-          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
-          nativeTitleRevealObserved = observed;
-        }
-        let clip = nativeTitleRectIntersection(title.getBoundingClientRect(), {
+      function nativeTitleVisibleRect(element) {
+        let clip = nativeTitleRectIntersection(element.getBoundingClientRect(), {
           left: 0, top: 0, right: innerWidth, bottom: innerHeight,
         });
-        for (let node = title.parentElement; clip && node; node = node.parentElement) {
+        for (let node = element.parentElement; clip && node; node = node.parentElement) {
           const style = getComputedStyle(node);
           if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return null;
+          if (style.display === "contents") continue;
           const rect = node.getBoundingClientRect();
           clip = nativeTitleRectIntersection(clip, {
             left: /hidden|clip|auto|scroll/.test(style.overflowX) ? rect.left : clip.left,
@@ -28462,26 +28374,59 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             bottom: /hidden|clip|auto|scroll/.test(style.overflowY) ? rect.bottom : clip.bottom,
           });
         }
-        if (!clip) return null;
+        return clip;
+      }
+
+      function nativeTitleMenuButton(header, title) {
+        const menu = 'button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"]';
+        const button = title?.closest?.(menu)
+          || header.querySelector?.('button.conversation-header-control[aria-haspopup="menu"]');
+        return button?.matches?.(menu) && visible(button) && normalize(button.textContent) ? button : null;
+      }
+
+      function measureNativeTitleText() {
+        // New Desktop builds render the title in the main chat toolbar,
+        // outside the shell header's (now empty) anchor surface.
+        const toolbarTitle = document.querySelector(
+          '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
+        );
+        const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
+        if (!visible(header)) return null;
+        const headerTitle = headerNativeTitleElement(header);
+        const menu = nativeTitleMenuButton(header, headerTitle);
+        const title = (menu && headerNativeTitleElement(menu)) || headerTitle || menu;
+        if (!title) return null;
+        const observed = [...new Set([header, title, menu].filter(Boolean))];
+        if (observed.length !== nativeTitleRevealObserved.length
+          || observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
+          nativeTitleRevealObserver?.disconnect();
+          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
+          nativeTitleRevealObserved = observed;
+        }
+        const clip = nativeTitleVisibleRect(title);
+        const menuRect = menu && nativeTitleVisibleRect(menu);
         // Measure glyphs rather than a flex title container's empty space.
         // Clip intrinsic text widths to the native ellipsis/overflow region;
         // revealing the HUD never changes Desktop's own truncation.
-        const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
-        const range = document.createRange();
         const textRects = [];
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if (!normalize(node.nodeValue) || node.parentElement?.closest("svg")) continue;
-          range.selectNodeContents(node);
-          for (const rect of range.getClientRects()) {
-            const clipped = nativeTitleRectIntersection(rect, clip);
-            if (clipped) textRects.push(clipped);
+        if (clip) {
+          const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (!normalize(node.nodeValue) || node.parentElement?.closest("svg")) continue;
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              const clipped = nativeTitleRectIntersection(rect, clip);
+              if (clipped) textRects.push(clipped);
+            }
           }
         }
-        return { title, textRects };
+        return { title, menu, menuRect, textRects };
       }
 
       function getNativeTitleTextGeometry() {
-        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false) {
+        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false
+          || nativeTitleTextGeometry?.menu?.isConnected === false) {
           nativeTitleTextGeometry = measureNativeTitleText();
         }
         return nativeTitleTextGeometry;
@@ -28500,12 +28445,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
 
       function measureNativeTitleReveal() {
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
-        if (!visible(panel)) return null;
+        if (!visible(panel) || panel.dataset.awaitingChrome === "true") return null;
         const geometry = getNativeTitleTextGeometry();
         if (!geometry) return null;
-        const { title, textRects } = geometry;
+        const { title, menu, menuRect, textRects } = geometry;
+        const hoverRects = menuRect ? [...textRects, menuRect] : textRects;
         const cover = panel.getBoundingClientRect();
-        if (!textRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
+        if (!hoverRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
         const settings = panel.querySelector?.(".codex-usage-hud-settings-button");
         const collapsed = panel.querySelector?.(".codex-usage-hud-collapsed");
         const collapsedStyle = collapsed ? getComputedStyle(collapsed) : null;
@@ -28514,7 +28460,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           + (parseFloat(collapsedStyle?.paddingRight) || 0);
         const gap = parseFloat(collapsedStyle?.columnGap || collapsedStyle?.gap) || 0;
         const minWidth = Math.ceil(settingsWidth + padding + (gap * 2) + 2);
-        return { title, panel, textRects, cover, minWidth };
+        return { title, menu, menuRect, panel, hoverRects, cover, minWidth };
       }
 
       function nativeTitleCollapsedContentWidth(geometry) {
@@ -28553,13 +28499,14 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       function nativeTitleRevealTarget(geometry) {
-        const textRight = Math.max(...geometry.textRects.map((rect) => rect.right));
+        const titleRight = Math.max(...geometry.hoverRects.map((rect) => rect.right));
         const minimumLeft = geometry.cover.right - geometry.minWidth;
+        if (geometry.menuRect?.right >= minimumLeft) return null;
         const contentWidth = nativeTitleCollapsedContentWidth(geometry);
         const contentFitLeft = geometry.cover.right - Math.max(geometry.minWidth, contentWidth);
         const left = Math.min(
           minimumLeft,
-          Math.max(geometry.cover.left, textRight + nativeTitleRevealGap, contentFitLeft),
+          Math.max(geometry.cover.left, titleRight + nativeTitleRevealGap, contentFitLeft),
         );
         return {
           left,
@@ -28577,9 +28524,14 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           width: panel.style.width,
           left: panel.style.left,
           right: panel.style.right,
+          visibility: panel.style.visibility,
         };
         nativeTitleRevealPanel = panel;
         nativeTitleRevealPanel.dataset.nativeTitleReveal = "true";
+        if (!target) {
+          panel.style.visibility = "hidden";
+          return;
+        }
         // Force the pre-transition geometry to be committed before changing
         // width/left so the browser animates the shrink from the right edge.
         panel.getBoundingClientRect();
@@ -28592,6 +28544,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const point = nativeTitleRevealPointer;
         if (!point || !ctx.lifecycle.active() || !runtimeIsCurrent()) return;
         if (nativeTitleRevealGeometry?.title.isConnected === false
+          || nativeTitleRevealGeometry?.menu?.isConnected === false
           || nativeTitleRevealGeometry?.panel.isConnected === false) {
           clearNativeTitleReveal();
           nativeTitleRevealGeometry = undefined;
@@ -28603,10 +28556,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const hit = document.elementFromPoint(point.x, point.y);
         const blocked = hit?.closest(`#${rootId}, [role="dialog"], [role="menu"]`);
         const overTitle = geometry && !blocked
-          && geometry.textRects.some((rect) => nativeTitlePointInside(point, rect));
-        // After revealing, keep the entire native text area available as the
-        // pointer crosses into the formerly covered part. The cached cover
-        // remains authoritative even though the HUD is now transparent.
+          && geometry.hoverRects.some((rect) => nativeTitlePointInside(point, rect));
+        // Keep the reveal as the pointer crosses the original HUD boundary
+        // to reach the rest of the title or its menu chevron.
         const reveal = overTitle && (nativeTitleRevealPanel
           || !nativeTitlePointInside(point, geometry.cover));
         if (!reveal) {
@@ -28625,7 +28577,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         } else if (!nativeTitleRevealTimer) {
           nativeTitleRevealTimer = ctx.lifecycle.timeout("native_title_reveal", () => {
             nativeTitleRevealTimer = 0;
-            if (!geometry.title.isConnected || !geometry.panel.isConnected) return;
+            if (!geometry.title.isConnected || geometry.menu?.isConnected === false || !geometry.panel.isConnected) return;
             applyNativeTitleReveal(geometry);
           }, 150);
         }
@@ -28653,7 +28605,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         scope.listen(document, "pointerout", (event) => {
           if (!event.relatedTarget) resetNativeTitleReveal();
         }, true);
-        scope.listen(document, "pointerdown", resetNativeTitleReveal, true);
+        scope.listen(document, "pointerdown", (event) => {
+          // Keep the native button exposed through pointerup and click.
+          if (nativeTitleRevealPanel && nativeTitleRevealGeometry?.menu?.contains(event.target)) return;
+          resetNativeTitleReveal();
+        }, true);
         scope.listen(document, "pointercancel", resetNativeTitleReveal, true);
         scope.listen(window, "blur", resetNativeTitleReveal);
         scope.listen(window, "resize", invalidateNativeTitleReveal);
@@ -28709,13 +28665,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       function applyRect(panel, left, top, width, height) {
+        if (panel.dataset.panel === "top") invalidateNativeTitleReveal();
         panel.style.left = px(left);
         panel.style.top = px(top);
         panel.style.right = "auto";
         panel.style.bottom = "auto";
         panel.style.width = px(width);
         panel.style.height = px(height);
-        if (panel.dataset.panel === "top") invalidateNativeTitleReveal();
       }
 
       function applyRuntimeErrorsPanelState(panel = document.querySelector(`#${rootId} [data-field="runtimeErrorsPanel"]`)) {
@@ -29609,6 +29565,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
         if (!panel) return;
         if (panel.dataset.awaitingChrome === "true") return;
+        if (panel.dataset.nativeTitleReveal === "true") return;
         const wasExpanded = panel.dataset.expanded === "true";
         if (wasExpanded && !forceCollapsed) return;
         if (wasExpanded) panel.dataset.expanded = "false";
@@ -33269,10 +33226,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         backgroundUsageDomain.closeSessionBackground(root, true);
         return;
       }
-      if (action.dataset.action === "session-background-detail") {
+      if (action.dataset.action === "session-background-open-record") {
         event.preventDefault();
         event.stopPropagation();
-        void backgroundUsageDomain.selectSessionBackground(root, action.dataset.eventId);
+        backgroundUsageDomain.openSessionBackgroundRecord(root, action.dataset.eventId);
         return;
       }
       if (action.dataset.action === "background-usage-policy") {

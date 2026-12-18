@@ -121,6 +121,7 @@ def test_event_reducer_maps_basic_refresh_contracts(
         ("openUsageInsightsWorkdir", False, False, {"settings"}),
         ("openSessionCleanupWorkdir", False, False, {"settings"}),
         ("openBackgroundUsageWorkdir", False, False, {"settings"}),
+        ("openBackgroundUsage", False, True, {"backgroundUsage"}),
         ("openBackgroundUsageFromInsights", False, True, {"backgroundUsage"}),
         ("dismissWarningsToday", False, False, {"currentSession", "settings"}),
         ("unknown", True, False, set()),

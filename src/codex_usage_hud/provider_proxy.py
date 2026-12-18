@@ -171,7 +171,7 @@ def _background_request_task(body, headers: Mapping) -> str:
     return ""
 
 
-def _observe_background_request(headers, body, route, request_id):
+def _observe_background_request(headers, body, route, request_id, *, forwarded_body):
     from .core.background_usage import (
         BACKGROUND_SOURCE_FEATURES, BackgroundUsageStore,
     )
@@ -224,7 +224,9 @@ def _observe_background_request(headers, body, route, request_id):
         BackgroundUsageStore.record_request(path, {
             "request_id": request_id, "thread_id": thread_id, "turn_id": turn_id,
             "feature_key": feature, "prompt": prompt, "provider": str(route.get("provider") or ""),
-            "model": _background_notice_model(body), "started_at": int(time.time()),
+            "model": _background_notice_model(forwarded_body),
+            "requested_model": _background_notice_model(body),
+            "started_at": int(time.time()),
             "session_ids_json": json.dumps(sorted(set(owners))),
         })
         if evidence and feature != "prewarm":
@@ -796,9 +798,6 @@ class ProviderProxyRelay:
                                 original_model = _background_notice_model(mapping_body)
                             if task == "thread_title":
                                 title_request = _title_request(self.headers, mapping_body)
-                            observation_path = _observe_background_request(
-                                self.headers, mapping_body, route, self.hud_request_id,
-                            )
                         mapped = _rewrite_background_model(mapping_body, self.headers, mappings)
                         if mapped is not mapping_body:
                             body = mapped
@@ -816,10 +815,13 @@ class ProviderProxyRelay:
                                 from .provider_gateway import apply_request_service_tier
 
                                 body = apply_request_service_tier(body, route.get("service_tier_override"))
-                    attempted_model = (
-                        _background_notice_model(mapping_body if body is original_body else body)
-                        if original_model else ""
-                    )
+                    forwarded_body = mapping_body if body is original_body else body
+                    if observe_background:
+                        observation_path = _observe_background_request(
+                            self.headers, mapping_body, route, self.hud_request_id,
+                            forwarded_body=forwarded_body,
+                        )
+                    attempted_model = _background_notice_model(forwarded_body) if original_model else ""
                     provider = route.get("provider")
 
                     def report_model_failure(error):

@@ -4,6 +4,7 @@ TEXT = r"""
   function createBackgroundUsageDomain(ctx, shared) {
       let backgroundUsagePolicySeq = 0;
       let backgroundUsagePolicyTimeoutId = 0;
+      let backgroundUsageJumpEventId = "";
       let sessionBackground = null;
       let sessionBackgroundTotals = null;
       let gitMutationCache = null;
@@ -201,9 +202,8 @@ TEXT = r"""
 
       function closeSessionBackground(root, restoreFocus = false) {
         if (!sessionBackground) return false;
-        const { anchor, timeout } = sessionBackground;
+        const { anchor } = sessionBackground;
         sessionBackground = null;
-        if (timeout) ctx.lifecycle.clearTimeout(timeout);
         const popup = root.querySelector("[data-session-background]");
         if (popup) popup.hidden = true;
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) =>
@@ -212,14 +212,13 @@ TEXT = r"""
         return true;
       }
 
-      function syncSessionBackground(root, notification, payload, focusAction = "") {
+      function syncSessionBackground(root, notification, payload) {
         const popup = root.querySelector("[data-session-background]");
         if (!popup || !sessionBackground || !notification) return;
         const body = popup.querySelector("[data-session-background-body]");
         const state = sessionBackground;
         const session = sessionBackgroundTotals?.sessionId === payload?.sessionId
           ? sessionBackgroundTotals.details || {} : {};
-        const selected = state.eventId && notification.records.some((record) => record.eventId === state.eventId);
         const summary = `<div class="codex-usage-hud-session-background-summary"><strong>${escapeHtml(session.sessionCost || "—")}</strong>
           <span>会话估算</span><span>${escapeHtml(session.sessionTokens || "—")} tokens</span></div>`;
         const rows = notification.records.map((record) => {
@@ -228,32 +227,20 @@ TEXT = r"""
           const association = record.associationKind === "title_request_and_result" ? " · 生成结果匹配"
             : ["exact_first_user_message", "title_generation_window", "renderer_git_action"].includes(record.associationKind)
               ? " · 推定关联" : "";
-          const active = selected && state.eventId === record.eventId;
-          const requests = active && Array.isArray(state.detail?.requests) ? state.detail.requests : [];
-          const shownRequests = requests.slice(-20);
-          const detail = !active ? "" : `<div class="codex-usage-hud-session-background-detail" role="status">${
-            state.error ? escapeHtml(state.error)
-            : !state.detail ? "正在读取请求明细…"
-            : shownRequests.length ? (requests.length > shownRequests.length ? `最近 ${shownRequests.length} 次请求` : "") + shownRequests.map((request) => `<div><span>${escapeHtml(backgroundUsageTime(request.occurredAt, { compact: true }))}</span>
-              <span>${escapeHtml(request.model || "未知模型")}</span>
-              <span>${escapeHtml(humanizeTokens(request.totalTokens || 0))} tokens</span>
-              <span>${escapeHtml(backgroundUsageFormatCost(request.estimatedCostUsd))}</span></div>`).join("")
-            : "没有可用请求明细。"
-          }</div>`;
-          return `<button type="button" data-action="session-background-detail" data-event-id="${escapeHtml(record.eventId)}" aria-expanded="${!!active}">
+          return `<button type="button" data-action="session-background-open-record" data-event-id="${escapeHtml(record.eventId)}">
             <span><strong>${record.unread ? '<i aria-label="未查看"></i>' : ""}${escapeHtml(record.featureLabel)}</strong>
               <small>${escapeHtml(time)} · ${escapeHtml(models)} · ${escapeHtml(humanizeTokens(record.totalTokens || 0))} tokens${association}</small></span>
-            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">${active ? "⌄" : "›"}</span></span>
-          </button>${detail}`;
+            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">&gt;</span></span>
+          </button>`;
         }).join("");
         const markup = summary + `<div class="codex-usage-hud-session-background-heading">关联后台记录 · ${Number(notification.recordCount).toLocaleString()} 条
           ${notification.recordCount > notification.records.length ? `<small>最近 ${notification.records.length} 条</small>` : ""}</div>` + rows;
         if (state.markup !== markup) {
-          const focusId = focusAction || document.activeElement?.closest?.('[data-action="session-background-detail"]')?.dataset.eventId;
+          const focusId = document.activeElement?.closest?.('[data-action="session-background-open-record"]')?.dataset.eventId;
           body.innerHTML = markup;
           state.markup = markup;
           if (focusId) {
-            Array.from(body.querySelectorAll('[data-action="session-background-detail"]'))
+            Array.from(body.querySelectorAll('[data-action="session-background-open-record"]'))
               .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
           }
           positionSessionBackground(root);
@@ -266,57 +253,20 @@ TEXT = r"""
         const notification = sessionBackgroundNotification(payload);
         const popup = root.querySelector("[data-session-background]");
         if (!notification?.records.length || !popup) return;
-        sessionBackground = { sessionId: notification.sessionId, anchor, eventId: "", requestId: "", timeout: 0 };
+        sessionBackground = { sessionId: notification.sessionId, anchor };
         anchor.setAttribute("aria-expanded", "true");
         popup.hidden = false;
         syncSessionBackground(root, notification, payload);
         popup.querySelector('[data-action="session-background-close"]').focus({ preventScroll: true });
       }
 
-      async function selectSessionBackground(root, eventId) {
-        const payload = currentPayload();
-        const notification = sessionBackgroundNotification(payload);
-        const current = sessionBackground;
-        if (!current || notification?.sessionId !== current.sessionId) return;
+      function openSessionBackgroundRecord(root, eventId) {
+        const notification = sessionBackgroundNotification(currentPayload());
+        if (!sessionBackground || notification?.sessionId !== sessionBackground.sessionId) return;
         if (!notification.records.some((record) => record.eventId === eventId)) return;
-        if (current.timeout) ctx.lifecycle.clearTimeout(current.timeout);
-        const state = { ...current, eventId: current.eventId === eventId ? "" : eventId, timeout: 0, requestId: "", detail: null, error: "" };
-        sessionBackground = state;
-        syncSessionBackground(root, notification, payload, eventId);
-        if (!state.eventId) return;
-        function finish(detail, error = "") {
-          const latest = currentPayload();
-          const records = sessionBackgroundNotification(latest);
-          if (sessionBackground !== state || records?.sessionId !== state.sessionId) return;
-          if (state.timeout) ctx.lifecycle.clearTimeout(state.timeout);
-          Object.assign(state, { detail, error, timeout: 0, requestId: "" });
-          syncSessionBackground(root, records, latest);
-        }
-        state.finish = finish;
-        state.requestId = submitBackgroundUsageCommand("backgroundUsageDetail", { eventId, markViewed: true });
-        if (state.requestId) {
-          state.timeout = ctx.lifecycle.timeout("session_background", () => finish(null, "请求明细读取超时。"), backgroundUsageRequestTimeoutMs);
-          return;
-        }
-        try {
-          const url = backgroundUsageEndpoint("/detail");
-          if (!url) throw new Error("后台用量桥接未连接。");
-          url.searchParams.set("eventId", eventId);
-          const confirmation = await fetchBackgroundUsageWithTimeout(backgroundUsageEndpoint("/confirm").toString(), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ eventId }),
-          });
-          if (!confirmation.ok || (await confirmation.json())?.status !== "ok") {
-            throw new Error("标记已读失败。");
-          }
-          if (sessionBackground !== state) return;
-          const result = await fetchBackgroundUsageWithTimeout(url.toString());
-          const data = await result.json();
-          if (!result.ok || data?.status !== "ok") throw new Error(data?.message || "请求明细读取失败。");
-          finish(data.backgroundUsageDetail);
-        } catch (error) {
-          finish(null, error?.name === "AbortError" ? "请求明细读取超时。" : error.message);
+        closeSessionBackground(root, true);
+        if (!submitSettingsCommand({ action: "openBackgroundUsage", eventId }, "", { quiet: true })) {
+          renderSettingsModal("backgroundUsage", "无法打开所选后台记录。");
         }
       }
 
@@ -776,6 +726,15 @@ TEXT = r"""
         const ranking = panel.querySelector("[data-overview-rank-mode]");
         if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey) || 0;
         if (ranking) ranking.scrollTop = backgroundUsageRankScrollTops.get(filterKey + ranking.dataset.overviewRankMode) || 0;
+        if (backgroundUsageJumpEventId !== backgroundUsageState.selectedEventId) backgroundUsageJumpEventId = "";
+        if (backgroundUsageJumpEventId) {
+          const row = content?.querySelector('[data-action="background-usage-select"][aria-expanded="true"]');
+          if (row?.dataset.eventId === backgroundUsageJumpEventId) {
+            backgroundUsageJumpEventId = "";
+            row.scrollIntoView({ block: "start" });
+            row.focus({ preventScroll: true });
+          }
+        }
       }
 
       function clearBackgroundUsageRequestTimeout(kind) {
@@ -1258,10 +1217,6 @@ TEXT = r"""
             return;
           }
           if (kind === "detail") {
-            if (requestId && requestId === sessionBackground?.requestId && response.eventId === sessionBackground.eventId) {
-              sessionBackground.finish(response.payload, responseError);
-              return;
-            }
             if (requestId !== backgroundUsageState.detailRequestId) return;
             if (String(response.eventId || "") !== backgroundUsageState.selectedEventId) return;
             clearBackgroundUsageRequestTimeout("detail");
@@ -1301,9 +1256,9 @@ TEXT = r"""
             backgroundUsageState.feature = "";
             backgroundUsageState.model = "";
             backgroundUsageState.selectedSessionId = "";
-            const opened = response?.payload?.selectedDetail || response?.payload?.events?.find(
-              (record) => record.eventId === response.eventId,
-            );
+            const eventId = String(response.eventId || openEventId || response?.payload?.selectedEventId || "");
+            const preview = backgroundUsageSelectedDetail(response.payload, eventId);
+            const opened = preview || response?.payload?.events?.find((record) => record.eventId === eventId);
             backgroundUsageState.scope = opened?.classificationState === "source_pending"
               ? "source_pending" : "background";
             if (backgroundUsageState.scope === "background" && opened?.featureKey) {
@@ -1317,16 +1272,9 @@ TEXT = r"""
               Number(response?.payload?.revision ?? payload?.backgroundUsageRevision ?? 0),
             );
             backgroundUsageState.loadedFilterKey = "";
-            backgroundUsageState.selectedEventId = String(
-              response?.payload?.selectedEventId
-              || response.eventId
-              || openEventId
-              || "",
-            );
-            backgroundUsageState.detail = backgroundUsageSelectedDetail(
-              response.payload,
-              backgroundUsageState.selectedEventId,
-            );
+            backgroundUsageState.selectedEventId = eventId;
+            backgroundUsageJumpEventId = backgroundUsageState.selectedEventId;
+            backgroundUsageState.detail = preview;
             backgroundUsageState.promptExpanded = false;
             backgroundUsageState.error = responseError;
             const hasPreview = !!backgroundUsageState.detail;
@@ -1358,6 +1306,7 @@ TEXT = r"""
           backgroundUsageState.model = "";
           backgroundUsageState.selectedSessionId = "";
           backgroundUsageState.selectedEventId = openEventId;
+          backgroundUsageJumpEventId = openEventId;
           backgroundUsageState.data = null;
           backgroundUsageState.detail = null;
           backgroundUsageState.loadedRevision = -1;
@@ -1415,7 +1364,7 @@ TEXT = r"""
       updateSessionBackgroundTotals,
       toggleSessionBackground,
       closeSessionBackground,
-      selectSessionBackground,
+      openSessionBackgroundRecord,
       positionSessionBackground,
       markBackgroundUsageEventViewed,
       backgroundUsageTime,

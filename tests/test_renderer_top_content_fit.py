@@ -51,6 +51,7 @@ let slot = {left: 500, right: 951, width: 451};
 const conversationHeaderElement = () => ({getBoundingClientRect: () => header});
 const topHeaderSlot = () => slot;
 const layoutGeometryFrozen = () => false;
+const backgroundUsageDomain = {positionSessionBackground() {}};
 const alignFittingManualTopRight = (_panel, _anchor, left) => left;
 const visible = () => true;
 let manual = false, scheduled = 0;

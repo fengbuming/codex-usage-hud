@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from codex_usage_hud.renderer_assets.kernel import TEXT as KERNEL
+from codex_usage_hud.renderer_assets.layout_anchors import TEXT as ANCHORS
 from codex_usage_hud.renderer_assets.layout_gestures import TEXT as GESTURES
 from codex_usage_hud.renderer_assets.layout_observers import TEXT as OBSERVERS
 
@@ -86,6 +87,19 @@ const panel = {
   removeAttribute: name => { if (name === 'data-native-title-reveal') delete panel.dataset.nativeTitleReveal; },
 };
 const header = {isConnected: true, shown: true, querySelectorAll: () => [title]};
+function mountTitleMenu(right) {
+  const menu = {
+    isConnected: true, shown: true, textContent: title.textContent,
+    parentElement: {...parent, getBoundingClientRect: () => rect(20, 10, 780, 35)},
+    getBoundingClientRect: () => rect(20, 10, right, 35),
+    matches: selector => selector.includes('aria-haspopup'),
+    querySelectorAll: () => [title],
+    contains: node => node === title,
+  };
+  title.parentElement = menu;
+  title.closest = selector => selector.includes('aria-haspopup') ? menu : null;
+  return menu;
+}
 let toolbarTitle = null;
 const conversationHeaderElement = () => header;
 global.getComputedStyle = () => ({display: 'block', visibility: 'visible', opacity: '1', overflowX: 'hidden', overflowY: 'hidden'});
@@ -143,6 +157,49 @@ const revealLeft = () => Number.parseFloat(panel.style.left);
         """,
         # A wide flex container is not evidence that a short title is covered.
         """
+        textRects = [rect(25, 14, 90, 31)];
+        move(40); advance(200);
+        assert.equal(revealed(), false); assert.equal(timers.size, 0);
+        """,
+        """
+        mountTitleMenu(363);
+        textRects = [rect(25, 14, 344, 31)];
+        assert.equal(collapsedTopCoversNativeTitle(panel), true);
+        assert.equal(revealLeft(), 120);
+        move(40); advance(150); assert.equal(revealed(), true);
+        assert.equal(revealLeft(), 371);
+        assert.equal(revealLeft() + revealWidth(), 430);
+        move(356); advance(150); assert.equal(revealed(), true);
+        move(600); advance(150); assert.equal(revealed(), false);
+        assert.equal(revealLeft(), 120);
+        assert.equal(revealWidth(), 310);
+        """,
+        """
+        // Only the original chevron and its padding overlap the HUD.
+        mountTitleMenu(153);
+        textRects = [rect(25, 14, 115, 31)];
+        assert.equal(collapsedTopCoversNativeTitle(panel), false);
+        move(145); advance(200); assert.equal(revealed(), false);
+        move(40); advance(150); assert.equal(revealed(), true);
+        assert.ok(revealLeft() >= 161);
+        move(145); advance(200); assert.equal(revealed(), true);
+        document.dispatch('pointerdown', {target: title});
+        assert.equal(revealed(), true);
+        move(600); advance(150); assert.equal(revealed(), false);
+        assert.equal(revealLeft(), 120);
+        """,
+        """
+        // At the viewport limit, clear the HUD so the whole native button works.
+        mountTitleMenu(435);
+        panel.style.visibility = '';
+        move(40); advance(150); assert.equal(revealed(), true);
+        assert.equal(panel.style.visibility, 'hidden');
+        move(425); advance(200); assert.equal(revealed(), true);
+        move(600); advance(150); assert.equal(revealed(), false);
+        assert.equal(panel.style.visibility, '');
+        """,
+        """
+        mountTitleMenu(115);
         textRects = [rect(25, 14, 90, 31)];
         move(40); advance(200);
         assert.equal(revealed(), false); assert.equal(timers.size, 0);
@@ -273,11 +330,15 @@ const revealLeft = () => Number.parseFloat(panel.style.left);
         move(600); advance(150); assert.equal(revealed(), false);
         """,
     ],
-    ids=["toolbar-title", "hidden-toolbar-fallback", "toolbar-title-replacement", "ambiguous-toolbar", "short-title", "native-clipping", "content-fit-overlap", "hover-and-restore", "content-fit-right-anchor", "expanded-content-fit-right-anchor", "cancel-and-drag", "restore-remeasure-cancel", "overlays-and-focus", "invalidation-and-teardown", "fit-width-matches-collapsed-layout"],
+    ids=["toolbar-title", "hidden-toolbar-fallback", "toolbar-title-replacement", "ambiguous-toolbar", "short-title", "long-title-and-chevron", "chevron-only-overlap", "no-room-beside-menu", "uncovered-menu", "native-clipping", "content-fit-overlap", "hover-and-restore", "content-fit-right-anchor", "expanded-content-fit-right-anchor", "cancel-and-drag", "restore-remeasure-cancel", "overlays-and-focus", "invalidation-and-teardown", "fit-width-matches-collapsed-layout"],
 )
 def test_native_title_reveal_behavior(scenario: str) -> None:
     controller = GESTURES[GESTURES.index("      let nativeTitleRevealGeometry;"):]
-    script = HARNESS + KERNEL + controller + """
+    title_helpers = ANCHORS[
+        ANCHORS.index("      function headerNativeTitleElement"):
+        ANCHORS.index("      function headerTitleTextBounds")
+    ]
+    script = HARNESS + KERNEL + title_helpers + controller + """
     installNativeTitleReveal();
     ctx.teardown.add('native-title-test', resetNativeTitleReveal);
     """ + scenario

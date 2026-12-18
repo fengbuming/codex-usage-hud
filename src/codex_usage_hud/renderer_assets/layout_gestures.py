@@ -171,6 +171,7 @@ TEXT = r"""
         panel.style.width = style.width;
         panel.style.left = style.left;
         panel.style.right = style.right;
+        panel.style.visibility = style.visibility;
         nativeTitleRevealPanelStyle = null;
         return true;
       }
@@ -260,40 +261,14 @@ TEXT = r"""
           && point.y >= rect.top && point.y < rect.bottom;
       }
 
-      function measureNativeTitleText() {
-        // New Desktop builds render the title in the main chat toolbar,
-        // outside the shell header's (now empty) anchor surface.
-        const toolbarTitle = document.querySelector(
-          '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
-        );
-        const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
-        if (!visible(header)) return null;
-        const candidates = Array.from(header.querySelectorAll([
-          "[data-thread-title]",
-          "[data-testid*='thread-title' i]",
-          "[data-testid*='conversation-title' i]",
-          ".truncate", "h1", "h2",
-        ].join(", "))).filter((node) => (
-          visible(node) && !node.closest(`#${rootId}`) && normalize(node.textContent)
-        ));
-        const titles = candidates.filter((node) => !candidates.some((other) => (
-          other !== node && node.contains(other)
-        )));
-        // Ambiguous chrome must never make an unrelated HUD disappear.
-        if (titles.length !== 1) return null;
-        const title = titles[0];
-        const observed = [header, title];
-        if (observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
-          nativeTitleRevealObserver?.disconnect();
-          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
-          nativeTitleRevealObserved = observed;
-        }
-        let clip = nativeTitleRectIntersection(title.getBoundingClientRect(), {
+      function nativeTitleVisibleRect(element) {
+        let clip = nativeTitleRectIntersection(element.getBoundingClientRect(), {
           left: 0, top: 0, right: innerWidth, bottom: innerHeight,
         });
-        for (let node = title.parentElement; clip && node; node = node.parentElement) {
+        for (let node = element.parentElement; clip && node; node = node.parentElement) {
           const style = getComputedStyle(node);
           if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return null;
+          if (style.display === "contents") continue;
           const rect = node.getBoundingClientRect();
           clip = nativeTitleRectIntersection(clip, {
             left: /hidden|clip|auto|scroll/.test(style.overflowX) ? rect.left : clip.left,
@@ -302,26 +277,59 @@ TEXT = r"""
             bottom: /hidden|clip|auto|scroll/.test(style.overflowY) ? rect.bottom : clip.bottom,
           });
         }
-        if (!clip) return null;
+        return clip;
+      }
+
+      function nativeTitleMenuButton(header, title) {
+        const menu = 'button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"]';
+        const button = title?.closest?.(menu)
+          || header.querySelector?.('button.conversation-header-control[aria-haspopup="menu"]');
+        return button?.matches?.(menu) && visible(button) && normalize(button.textContent) ? button : null;
+      }
+
+      function measureNativeTitleText() {
+        // New Desktop builds render the title in the main chat toolbar,
+        // outside the shell header's (now empty) anchor surface.
+        const toolbarTitle = document.querySelector(
+          '[data-app-shell-focus-area="main"][role="toolbar"] [data-app-shell-titlebar-content]',
+        );
+        const header = visible(toolbarTitle) ? toolbarTitle : conversationHeaderElement();
+        if (!visible(header)) return null;
+        const headerTitle = headerNativeTitleElement(header);
+        const menu = nativeTitleMenuButton(header, headerTitle);
+        const title = (menu && headerNativeTitleElement(menu)) || headerTitle || menu;
+        if (!title) return null;
+        const observed = [...new Set([header, title, menu].filter(Boolean))];
+        if (observed.length !== nativeTitleRevealObserved.length
+          || observed.some((node, index) => node !== nativeTitleRevealObserved[index])) {
+          nativeTitleRevealObserver?.disconnect();
+          observed.forEach((node) => nativeTitleRevealObserver?.observe(node));
+          nativeTitleRevealObserved = observed;
+        }
+        const clip = nativeTitleVisibleRect(title);
+        const menuRect = menu && nativeTitleVisibleRect(menu);
         // Measure glyphs rather than a flex title container's empty space.
         // Clip intrinsic text widths to the native ellipsis/overflow region;
         // revealing the HUD never changes Desktop's own truncation.
-        const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
-        const range = document.createRange();
         const textRects = [];
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if (!normalize(node.nodeValue) || node.parentElement?.closest("svg")) continue;
-          range.selectNodeContents(node);
-          for (const rect of range.getClientRects()) {
-            const clipped = nativeTitleRectIntersection(rect, clip);
-            if (clipped) textRects.push(clipped);
+        if (clip) {
+          const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (!normalize(node.nodeValue) || node.parentElement?.closest("svg")) continue;
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              const clipped = nativeTitleRectIntersection(rect, clip);
+              if (clipped) textRects.push(clipped);
+            }
           }
         }
-        return { title, textRects };
+        return { title, menu, menuRect, textRects };
       }
 
       function getNativeTitleTextGeometry() {
-        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false) {
+        if (nativeTitleTextGeometry === undefined || nativeTitleTextGeometry?.title.isConnected === false
+          || nativeTitleTextGeometry?.menu?.isConnected === false) {
           nativeTitleTextGeometry = measureNativeTitleText();
         }
         return nativeTitleTextGeometry;
@@ -340,12 +348,13 @@ TEXT = r"""
 
       function measureNativeTitleReveal() {
         const panel = document.querySelector(`#${rootId} [data-panel="top"]`);
-        if (!visible(panel)) return null;
+        if (!visible(panel) || panel.dataset.awaitingChrome === "true") return null;
         const geometry = getNativeTitleTextGeometry();
         if (!geometry) return null;
-        const { title, textRects } = geometry;
+        const { title, menu, menuRect, textRects } = geometry;
+        const hoverRects = menuRect ? [...textRects, menuRect] : textRects;
         const cover = panel.getBoundingClientRect();
-        if (!textRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
+        if (!hoverRects.some((rect) => nativeTitleRectIntersection(rect, cover))) return null;
         const settings = panel.querySelector?.(".codex-usage-hud-settings-button");
         const collapsed = panel.querySelector?.(".codex-usage-hud-collapsed");
         const collapsedStyle = collapsed ? getComputedStyle(collapsed) : null;
@@ -354,7 +363,7 @@ TEXT = r"""
           + (parseFloat(collapsedStyle?.paddingRight) || 0);
         const gap = parseFloat(collapsedStyle?.columnGap || collapsedStyle?.gap) || 0;
         const minWidth = Math.ceil(settingsWidth + padding + (gap * 2) + 2);
-        return { title, panel, textRects, cover, minWidth };
+        return { title, menu, menuRect, panel, hoverRects, cover, minWidth };
       }
 
       function nativeTitleCollapsedContentWidth(geometry) {
@@ -393,13 +402,14 @@ TEXT = r"""
       }
 
       function nativeTitleRevealTarget(geometry) {
-        const textRight = Math.max(...geometry.textRects.map((rect) => rect.right));
+        const titleRight = Math.max(...geometry.hoverRects.map((rect) => rect.right));
         const minimumLeft = geometry.cover.right - geometry.minWidth;
+        if (geometry.menuRect?.right >= minimumLeft) return null;
         const contentWidth = nativeTitleCollapsedContentWidth(geometry);
         const contentFitLeft = geometry.cover.right - Math.max(geometry.minWidth, contentWidth);
         const left = Math.min(
           minimumLeft,
-          Math.max(geometry.cover.left, textRight + nativeTitleRevealGap, contentFitLeft),
+          Math.max(geometry.cover.left, titleRight + nativeTitleRevealGap, contentFitLeft),
         );
         return {
           left,
@@ -417,9 +427,14 @@ TEXT = r"""
           width: panel.style.width,
           left: panel.style.left,
           right: panel.style.right,
+          visibility: panel.style.visibility,
         };
         nativeTitleRevealPanel = panel;
         nativeTitleRevealPanel.dataset.nativeTitleReveal = "true";
+        if (!target) {
+          panel.style.visibility = "hidden";
+          return;
+        }
         // Force the pre-transition geometry to be committed before changing
         // width/left so the browser animates the shrink from the right edge.
         panel.getBoundingClientRect();
@@ -432,6 +447,7 @@ TEXT = r"""
         const point = nativeTitleRevealPointer;
         if (!point || !ctx.lifecycle.active() || !runtimeIsCurrent()) return;
         if (nativeTitleRevealGeometry?.title.isConnected === false
+          || nativeTitleRevealGeometry?.menu?.isConnected === false
           || nativeTitleRevealGeometry?.panel.isConnected === false) {
           clearNativeTitleReveal();
           nativeTitleRevealGeometry = undefined;
@@ -443,10 +459,9 @@ TEXT = r"""
         const hit = document.elementFromPoint(point.x, point.y);
         const blocked = hit?.closest(`#${rootId}, [role="dialog"], [role="menu"]`);
         const overTitle = geometry && !blocked
-          && geometry.textRects.some((rect) => nativeTitlePointInside(point, rect));
-        // After revealing, keep the entire native text area available as the
-        // pointer crosses into the formerly covered part. The cached cover
-        // remains authoritative even though the HUD is now transparent.
+          && geometry.hoverRects.some((rect) => nativeTitlePointInside(point, rect));
+        // Keep the reveal as the pointer crosses the original HUD boundary
+        // to reach the rest of the title or its menu chevron.
         const reveal = overTitle && (nativeTitleRevealPanel
           || !nativeTitlePointInside(point, geometry.cover));
         if (!reveal) {
@@ -465,7 +480,7 @@ TEXT = r"""
         } else if (!nativeTitleRevealTimer) {
           nativeTitleRevealTimer = ctx.lifecycle.timeout("native_title_reveal", () => {
             nativeTitleRevealTimer = 0;
-            if (!geometry.title.isConnected || !geometry.panel.isConnected) return;
+            if (!geometry.title.isConnected || geometry.menu?.isConnected === false || !geometry.panel.isConnected) return;
             applyNativeTitleReveal(geometry);
           }, 150);
         }
@@ -493,7 +508,11 @@ TEXT = r"""
         scope.listen(document, "pointerout", (event) => {
           if (!event.relatedTarget) resetNativeTitleReveal();
         }, true);
-        scope.listen(document, "pointerdown", resetNativeTitleReveal, true);
+        scope.listen(document, "pointerdown", (event) => {
+          // Keep the native button exposed through pointerup and click.
+          if (nativeTitleRevealPanel && nativeTitleRevealGeometry?.menu?.contains(event.target)) return;
+          resetNativeTitleReveal();
+        }, true);
         scope.listen(document, "pointercancel", resetNativeTitleReveal, true);
         scope.listen(window, "blur", resetNativeTitleReveal);
         scope.listen(window, "resize", invalidateNativeTitleReveal);

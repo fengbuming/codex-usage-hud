@@ -541,6 +541,74 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 self.assertEqual(store.session_records(session)["recordCount"], 1)
             self.assertFalse(scanner.scan().content_changed)
 
+    def test_mapped_usage_uses_upstream_model_and_counts_once(self):
+        for requested_model, proxy_first in [("", True), ("gpt-6-luna", False)]:
+            with self.subTest(requested_model=requested_model, proxy_first=proxy_first), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                now = int(time.time())
+                logs, state = root / "logs.sqlite", root / "state.sqlite"
+                _create_state(state)
+                log_row = (
+                    1, now + 1, "codex_core::session::turn", "codex_core::session::turn",
+                    _turn_body(BACKGROUND_ID, "gpt-6-luna", 17, 13).replace(
+                        "turn_id=turn", f"turn_id={RELATED_SESSION_ID}"
+                    ),
+                    BACKGROUND_ID, WORKER_PROCESS,
+                )
+                _create_logs(logs, [] if proxy_first else [log_row])
+                store = BackgroundUsageStore(root / "audit.sqlite3")
+                scanner = BackgroundUsageScanner(
+                    logs_path=logs, state_path=state, store=store, provider="custom",
+                    price_table=_prices(), grace_seconds=0, now=lambda: now + 30,
+                )
+                store.record_request(store.path, {
+                    "request_id": "mapped", "thread_id": BACKGROUND_ID, "turn_id": RELATED_SESSION_ID,
+                    "feature_key": "title_description", "prompt": "", "provider": "custom",
+                    "model": requested_model or "gpt-6-luna", "requested_model": requested_model,
+                    "started_at": now, "session_ids_json": json.dumps([VISIBLE_ID]),
+                })
+                store.complete_request(store.path, "mapped", {
+                    "id": "resp_mapped", "model": "gpt-test",
+                    "usage": {"input_tokens": 12, "output_tokens": 5,
+                              "input_tokens_details": {"cached_tokens": 4}},
+                })
+                self.assertTrue(scanner.scan().content_changed)
+                if proxy_first:
+                    with closing(sqlite3.connect(logs)) as connection, connection:
+                        connection.execute("""
+                            INSERT INTO logs(id, ts, target, module_path, feedback_log_body, thread_id, process_uuid)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, log_row)
+                    self.assertTrue(scanner.scan().content_changed)
+
+                record, = store.session_records(VISIBLE_ID)["records"]
+                request, = store.detail(BACKGROUND_ID)["requests"]
+                overview = store.query(range_key="7d")
+                self.assertEqual(overview["filters"]["models"], ["gpt-test"])
+                for summary in (record, overview["summary"]):
+                    self.assertEqual(summary["models"], ["gpt-test"])
+                    self.assertEqual(summary["requestCount"], 1)
+                    self.assertEqual(summary["totalTokens"], 17)
+                    self.assertAlmostEqual(summary["estimatedCostUsd"], (8 * 2 + 4 * 0.5 + 5 * 4) / 1_000_000)
+                self.assertEqual(request["sourceLogId"], 1)
+                self.assertEqual(request["estimatedInputTokens"], 12)
+                self.assertEqual(request["estimatedCachedTokens"], 4)
+                self.assertEqual(request["estimatedOutputTokens"], 5)
+                self.assertFalse(scanner.scan().content_changed)
+
+                other_log = (
+                    2, *log_row[1:4], log_row[4].replace(RELATED_SESSION_ID, UNKNOWN_ID), *log_row[5:],
+                )
+                with closing(sqlite3.connect(logs)) as connection, connection:
+                    connection.execute("""
+                        INSERT INTO logs(id, ts, target, module_path, feedback_log_body, thread_id, process_uuid)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, other_log)
+                scanner.scan()
+                requests = store.detail(BACKGROUND_ID)["requests"]
+                self.assertEqual([item["model"] for item in requests], ["gpt-test", "gpt-6-luna"])
+                self.assertFalse(scanner.scan().content_changed)
+
     def test_memory_workdir_hint_matches_only_codex_memory_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             codex_home = Path(temp_dir) / ".codex"
@@ -975,6 +1043,24 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertTrue(store.confirm(BACKGROUND_ID, now=now))
             self.assertEqual(store.notification_index(now=now), {})
 
+    def test_range_for_viewed_record_includes_it_when_newer_records_are_unread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BackgroundUsageStore(Path(tmp) / "audit.sqlite3")
+            now = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+            today = int(now.timestamp())
+            older = today - 9 * 86400
+            with closing(sqlite3.connect(store.path)) as connection, connection:
+                connection.executemany("""
+                    INSERT INTO background_events (
+                        event_id, thread_id, related_session_id, first_seen_at, last_seen_at,
+                        confirmed_at, request_count, classification_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, 'background')
+                """, [
+                    (BACKGROUND_ID, BACKGROUND_ID, VISIBLE_ID, older, older, today),
+                    (UNKNOWN_ID, UNKNOWN_ID, VISIBLE_ID, today, today, None),
+                ])
+            self.assertEqual(store.range_for_event(BACKGROUND_ID, now=now), "30d")
+
     def test_query_totals_use_matching_requests_and_keep_pending_separate(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             store = BackgroundUsageStore(Path(temp_dir) / "audit.sqlite3")
@@ -1315,7 +1401,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                 source_columns,
                 {"thread_id", "feature_key", "evidence_source", "observed_at"},
             )
-            self.assertEqual(version, "8")
+            self.assertEqual(version, "9")
 
     def test_scan_excludes_sessions_aggregates_requests_and_persists_confirmation(
         self,

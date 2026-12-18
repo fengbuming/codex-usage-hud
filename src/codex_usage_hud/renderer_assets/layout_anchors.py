@@ -47,13 +47,13 @@ TEXT = r"""
       }
 
       function applyRect(panel, left, top, width, height) {
+        if (panel.dataset.panel === "top") invalidateNativeTitleReveal();
         panel.style.left = px(left);
         panel.style.top = px(top);
         panel.style.right = "auto";
         panel.style.bottom = "auto";
         panel.style.width = px(width);
         panel.style.height = px(height);
-        if (panel.dataset.panel === "top") invalidateNativeTitleReveal();
       }
 
       function applyRuntimeErrorsPanelState(panel = document.querySelector(`#${rootId} [data-field="runtimeErrorsPanel"]`)) {

@@ -727,8 +727,7 @@ TEXT = r"""
             display: block;
             overflow-wrap: anywhere;
           }
-          #${rootId} .codex-usage-hud-session-background small,
-          #${rootId} .codex-usage-hud-session-background-detail {
+          #${rootId} .codex-usage-hud-session-background small {
             color: var(--codex-usage-hud-muted);
             font-size: 11px;
           }
@@ -739,17 +738,6 @@ TEXT = r"""
             margin-right: 5px;
             border-radius: 50%;
             background: var(--codex-usage-hud-warning);
-          }
-          #${rootId} .codex-usage-hud-session-background-detail {
-            padding: 6px 12px;
-            background: var(--codex-usage-hud-surface);
-          }
-          #${rootId} .codex-usage-hud-session-background-detail > div {
-            display: flex;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 4px 8px;
-            padding-block: 4px;
           }
           #${rootId} .codex-usage-hud-handle {
             cursor: grab;
