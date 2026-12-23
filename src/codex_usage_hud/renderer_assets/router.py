@@ -441,6 +441,10 @@ TEXT = r"""
       markSettingsProviderDirty();
     }, true);
     rootScope.listen(root, "change", (event) => {
+      if (event.target?.matches?.("[data-usage-provider-select]")) {
+        backgroundUsageDomain.selectBackgroundUsageProvider(event.target.value);
+        return;
+      }
       const codexCliField = event.target?.closest?.("[data-codex-cli-field]");
       if (codexCliField && root.contains(codexCliField)) {
         codexCliFieldChange(String(codexCliField.dataset.codexCliField || ""));
@@ -582,6 +586,16 @@ TEXT = r"""
       if (sessionRankingRow && root.contains(sessionRankingRow) && (event.key === "Enter" || event.key === " ")) {
         event.preventDefault();
         sessionRankingRow.click();
+        return;
+      }
+      const usageTab = event.target?.closest?.('[data-action="background-usage-view"]');
+      if (usageTab && root.contains(usageTab) && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        const next = event.key === "Home" ? "overview" : event.key === "End" ? "ranking"
+          : usageTab.dataset.usageView === "overview" ? "ranking" : "overview";
+        event.preventDefault();
+        event.stopPropagation();
+        root.querySelector(`[data-usage-view="${next}"]`)?.click();
+        root.querySelector(`[data-usage-view="${next}"]`)?.focus({ preventScroll: true });
         return;
       }
       const tab = event.target?.closest?.('[data-provider-tab="true"]');
@@ -988,6 +1002,22 @@ TEXT = r"""
         renderSettingsModal("storage");
         return;
       }
+      if (action.dataset.action === "background-usage-view") {
+        event.preventDefault();
+        event.stopPropagation();
+        const view = action.dataset.usageView === "ranking" ? "ranking" : "overview";
+        if (view !== backgroundUsageState.view) {
+          backgroundUsageState.view = view;
+          syncBackgroundUsagePanel();
+        }
+        return;
+      }
+      if (action.dataset.action === "background-usage-provider") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.selectBackgroundUsageProvider(action.dataset.usageProvider || "");
+        return;
+      }
       if (action.dataset.action === "background-usage-scope") {
         event.preventDefault();
         event.stopPropagation();
@@ -1032,6 +1062,7 @@ TEXT = r"""
         backgroundUsageState.selectedEventId = "";
         backgroundUsageState.selectedSessionId = "";
         backgroundUsageState.detail = null;
+        backgroundUsageState.error = "";
         syncBackgroundUsagePanel();
         void loadBackgroundUsage();
         return;

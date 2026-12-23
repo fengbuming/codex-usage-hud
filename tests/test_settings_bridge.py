@@ -93,7 +93,7 @@ class SettingsBridgeServerTests(unittest.TestCase):
                 self.assertEqual(denied.exception.code, 403)
 
                 with urlopen(
-                    f"{bridge.background_usage_url}&range=7d&feature=memory_consolidation",
+                    f"{bridge.background_usage_url}&range=7d&feature=memory_consolidation&provider=azure",
                     timeout=2,
                 ) as response:
                     list_payload = json.loads(response.read().decode("utf-8"))
@@ -126,6 +126,7 @@ class SettingsBridgeServerTests(unittest.TestCase):
                 "feature": "memory_consolidation",
                 "model": "",
                 "event_id": "",
+                "provider": "azure",
             }
         )
         self.assertEqual(

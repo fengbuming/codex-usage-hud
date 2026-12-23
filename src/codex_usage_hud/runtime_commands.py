@@ -632,6 +632,7 @@ def _query_with_preview(
     model: str,
     event_id: str,
     scope: str = "",
+    provider: str = "",
 ) -> dict[str, object]:
     query = getattr(runtime, "query", None)
     if not callable(query):
@@ -642,6 +643,7 @@ def _query_with_preview(
         model=model,
         event_id=event_id,
         **({"scope": scope} if scope else {}),
+        **({"provider": provider} if provider else {}),
     )
     if not isinstance(raw_payload, Mapping):
         raise RuntimeError("后台用量查询返回了无效数据。")
@@ -747,6 +749,7 @@ def handle_background_command(
                 model=str(filters.get("model") or ""),
                 event_id=str(filters.get("eventId") or ""),
                 scope=str(filters.get("scope") or ""),
+                provider=str(filters.get("provider") or ""),
             )
             return runtime_settings.background_usage_response_status(
                 "query", request_id, payload=payload
@@ -1326,58 +1329,57 @@ def handle_cleanup_command(
     return status
 
 
-def actionable_session_ids(payload: Mapping[str, object] | None) -> set[str]:
+def _usage_insights_session_rows(
+    payload: Mapping[str, object] | None,
+) -> Iterable[Mapping[str, object]]:
     if not isinstance(payload, Mapping):
-        return set()
-    result: set[str] = set()
-    for window_name in ("today", "week", "month"):
-        window = payload.get(window_name)
-        if not isinstance(window, Mapping):
-            continue
-        for collection_name in ("sessions", "topSessionsByUsage", "topSessionsByCost"):
-            sessions = window.get(collection_name)
-            if not isinstance(sessions, list):
+        return
+    overview = payload.get("overview")
+    usage = overview if isinstance(overview, Mapping) else payload
+    breakdown = usage.get("byProvider")
+    views = [payload, *([usage] if usage is not payload else [])]
+    if isinstance(breakdown, Mapping):
+        views.extend(view for view in breakdown.values() if isinstance(view, Mapping))
+    for view in views:
+        for window_name in ("today", "week", "month"):
+            window = view.get(window_name)
+            if not isinstance(window, Mapping):
                 continue
-            for item in sessions:
-                if not isinstance(item, Mapping) or not bool(
-                    item.get("actionable", item.get("canActivate", False))
-                ):
+            for collection_name in ("sessions", "topSessionsByUsage", "topSessionsByCost"):
+                sessions = window.get(collection_name)
+                if not isinstance(sessions, list):
                     continue
-                session_id = str(item.get("id") or item.get("sessionId") or "").strip()
-                try:
-                    canonical = str(uuid.UUID(session_id))
-                except (ValueError, AttributeError, TypeError):
-                    continue
-                if canonical == session_id.casefold():
-                    result.add(canonical)
+                yield from (item for item in sessions if isinstance(item, Mapping))
+
+
+def actionable_session_ids(payload: Mapping[str, object] | None) -> set[str]:
+    result: set[str] = set()
+    for item in _usage_insights_session_rows(payload):
+        if not bool(item.get("actionable", item.get("canActivate", False))):
+            continue
+        session_id = str(item.get("id") or item.get("sessionId") or "").strip()
+        try:
+            canonical = str(uuid.UUID(session_id))
+        except (ValueError, AttributeError, TypeError):
+            continue
+        if canonical == session_id.casefold():
+            result.add(canonical)
     return result
 
 
 def usage_insights_workdir(
     payload: Mapping[str, object] | None, session_id: str
 ) -> Path | None:
-    if not isinstance(payload, Mapping):
-        return None
-    for window_name in ("today", "week", "month"):
-        window = payload.get(window_name)
-        if not isinstance(window, Mapping):
+    for item in _usage_insights_session_rows(payload):
+        candidate_id = str(item.get("id") or item.get("sessionId") or "").strip().casefold()
+        if candidate_id != session_id:
             continue
-        for collection_name in ("sessions", "topSessionsByUsage", "topSessionsByCost"):
-            sessions = window.get(collection_name)
-            if not isinstance(sessions, list):
-                continue
-            for item in sessions:
-                if not isinstance(item, Mapping):
-                    continue
-                candidate_id = str(item.get("id") or item.get("sessionId") or "").strip().casefold()
-                if candidate_id != session_id:
-                    continue
-                raw_path = str(item.get("workdir") or "").strip()
-                if not raw_path:
-                    continue
-                path = Path(raw_path)
-                if path.is_absolute() and path.is_dir():
-                    return path
+        raw_path = str(item.get("workdir") or "").strip()
+        if not raw_path:
+            continue
+        path = Path(raw_path)
+        if path.is_absolute() and path.is_dir():
+            return path
     return None
 
 

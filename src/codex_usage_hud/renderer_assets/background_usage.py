@@ -510,9 +510,9 @@ TEXT = r"""
           </span>
           <span>${Number(count || 0).toLocaleString()}</span>
           <span>${escapeHtml(usageInsightsFormatTokens(tokens))}</span>
-          <span title="${escapeHtml(coverage)}">${escapeHtml(usageInsightsFormatCost(cost))}
+          <span title="${escapeHtml(coverage)}">${escapeHtml(usageOverviewFormatCost(cost))}
             ${coverage ? `<small>${escapeHtml(coverage)}</small>` : ""}</span>
-          <span class="codex-usage-hud-overview-chevron" aria-hidden="true">›</span>
+          <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span>
         </button>`;
       }
 
@@ -722,7 +722,12 @@ TEXT = r"""
         `;
       }
 
-      function usageOverviewHeading(scope, count, total) {
+      function usageOverviewProviderLabel(key) {
+        if (!key || key === "unknown") return "未知供应商";
+        return providerRegistryDisplayName(currentPayload()?.settings, key);
+      }
+
+      function usageOverviewHeading(scope, count, providers) {
         const range = backgroundUsageState.range;
         const ranges = [["today", "今天"], ["7d", "近 7 天"], ["30d", "近 30 天"]];
         if (range === "all") ranges.push(["all", "全部"]);
@@ -731,27 +736,115 @@ TEXT = r"""
           ["background", "已识别后台", count?.backgroundEventCount],
           ["source_pending", "来源待确认", count?.sourcePendingEventCount],
         ];
+        const registry = currentPayload()?.settings?.provider_registry || {};
+        const selected = backgroundUsageState.provider;
+        const keys = Array.from(new Set([...providers.map((row) => row.provider), ...Object.keys(registry), selected]))
+          .filter(Boolean).sort((a, b) => (a === "unknown") - (b === "unknown") || usageOverviewProviderLabel(a).localeCompare(usageOverviewProviderLabel(b)));
+        const view = backgroundUsageState.view;
+        const detailLabel = scope === "sessions" ? "高消耗会话" : scope === "source_pending" ? "待确认用量明细" : "后台用量明细";
         return `<header class="codex-usage-hud-overview-heading">
-          <div><h2>${scope === "sessions" ? "用量总览" : scope === "source_pending" ? "来源待确认" : "后台用量"}</h2>
-            <div class="codex-usage-hud-overview-controls" role="group" aria-label="日期范围">
-              ${ranges.map(([key, label]) => `<button type="button" data-action="background-usage-range" data-background-range="${key}" aria-pressed="${range === key}">${label}</button>`).join("")}
+          <div><h2>用量总览</h2>
+            <div class="codex-usage-hud-overview-filters">
+              <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-segments" role="group" aria-label="日期范围">
+                ${ranges.map(([key, label]) => `<button type="button" data-action="background-usage-range" data-background-range="${key}" aria-pressed="${range === key}">${label}</button>`).join("")}
+              </div>
+              <span class="codex-usage-hud-overview-provider-filter" data-filtered="${!!selected}">
+                <select class="codex-usage-hud-overview-provider-select" data-usage-provider-select="true" aria-label="筛选供应商">
+                  <option value="">全部供应商</option>
+                  ${keys.map((key) => `<option value="${escapeHtml(key)}" ${selected === key ? "selected" : ""}>${escapeHtml(usageOverviewProviderLabel(key))}</option>`).join("")}
+                </select>
+              </span>
             </div>
           </div>
-          ${total}
-          <div class="codex-usage-hud-overview-controls" role="group" aria-label="用量来源">
-            ${scopes.map(([key, label, value]) => `<button type="button" data-action="background-usage-scope" data-usage-scope="${key}" aria-pressed="${scope === key}">${label}${value == null ? "" : ` <small>${Number(value).toLocaleString()}</small>`}</button>`).join("")}
+          <div class="codex-usage-hud-overview-navigation">
+            <div class="codex-usage-hud-overview-tabs" role="tablist" aria-label="查看内容">
+              ${[["overview", "总览"], ["ranking", detailLabel]].map(([key, label]) => `
+                <button type="button" id="${rootId}-usage-${key}" role="tab" aria-controls="${rootId}-usage-panel"
+                  aria-selected="${view === key}" tabindex="${view === key ? 0 : -1}" data-action="background-usage-view" data-usage-view="${key}">${label}</button>`).join("")}
+            </div>
+            <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-sources" role="group" aria-label="用量来源">
+              ${scopes.map(([key, label, value]) => `<button type="button" data-action="background-usage-scope" data-usage-scope="${key}" aria-pressed="${scope === key}">${label}${Number(value) > 0 ? ` <small>${Number(value).toLocaleString()}</small>` : ""}</button>`).join("")}
+            </div>
           </div>
         </header>`;
       }
 
-      function usageOverviewTotal(label, amount, tokens, count, countUnit, coverage, busy = false) {
+      function usageOverviewProviderRows(overview, range) {
+        if (!overview?.byProvider) return usageInsightsRangeData(overview, range).providers;
+        return Object.entries(overview.byProvider).flatMap(([provider, view]) => {
+          const totals = view[range]?.totals || {};
+          return totals.tokens || totals.costCoverage?.totalEventCount ? [{ provider, ...totals }] : [];
+        });
+      }
+
+      function usageOverviewBody(total, data, range, providers) {
+        const selected = backgroundUsageState.provider;
+        const combined = providers.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0);
+        const rows = [...providers].sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1)).map((row) => {
+          const name = usageOverviewProviderLabel(row.provider);
+          const width = combined > 0 ? Math.max(0, Math.min(100, 100 * (Number(row.costUsd) || 0) / combined)) : 0;
+          return `<button type="button" class="codex-usage-hud-overview-provider-row" data-action="background-usage-provider"
+            data-usage-provider="${escapeHtml(row.provider)}" aria-pressed="${selected === row.provider}">
+            <span class="codex-usage-hud-overview-provider-icon" aria-hidden="true">${escapeHtml(row.provider === "unknown" ? "?" : [...name][0]?.toUpperCase())}</span>
+            <span><span class="codex-usage-hud-overview-provider-line"><span title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+              <strong data-unpriced="${row.costUsd == null}">${escapeHtml(row.costUsd == null ? "待估" : usageOverviewFormatCost(row.costUsd))}</strong></span>
+              <span class="codex-usage-hud-overview-provider-share" aria-hidden="true"><i style="width:${width}%"></i></span></span>
+            <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span></button>`;
+        }).join("");
+        return `<div class="codex-usage-hud-overview-board">
+          <section class="codex-usage-hud-overview-summary">
+            ${total}
+            <div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>${backgroundUsageState.range === "all" ? "近 30 天" : "按日"} · USD</small></div>
+            ${usageOverviewTrend(data, range)}
+          </section>
+          <section class="codex-usage-hud-overview-providers" aria-label="供应商分布">
+            <div class="codex-usage-hud-overview-section-head"><h3>供应商分布</h3>
+              ${selected ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-provider" data-usage-provider="">查看全部</button>' : ""}
+            </div>
+            <p>按估算费用占比</p>
+            ${rows ? `<div class="codex-usage-hud-overview-provider-list">${rows}</div>`
+              : '<div class="codex-usage-hud-overview-empty" data-empty="providers">本期暂无供应商用量</div>'}
+          </section>
+        </div>`;
+      }
+
+      function selectBackgroundUsageProvider(provider) {
+        if (provider === backgroundUsageState.provider) return;
+        backgroundUsageState.provider = provider;
+        backgroundUsageState.selectedSessionId = "";
+        collapseBackgroundUsageDetail();
+        void loadBackgroundUsage();
+      }
+
+      function usageOverviewPanel(scope, count, providers, content, busy) {
+        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
+          data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${busy}">
+          ${usageOverviewHeading(scope, count, providers)}
+          <div class="codex-usage-hud-overview-content" id="${rootId}-usage-panel" role="tabpanel"
+            aria-labelledby="${rootId}-usage-${backgroundUsageState.view}" tabindex="0">${content}</div>
+        </div>`;
+      }
+
+      function usageOverviewFormatCost(amount) {
+        return Number(amount) === 0 && amount != null ? "$0.00" : usageInsightsFormatCost(amount);
+      }
+
+      function usageOverviewTotal(label, amount, tokens, count, countUnit, coverage, { feature = "" } = {}) {
         const priced = Number(coverage?.pricedEventCount || 0);
         const requests = Number(coverage?.totalEventCount || 0);
+        const cost = amount == null ? '费用待估'
+          : `<span aria-hidden="true">$</span>${escapeHtml(usageOverviewFormatCost(amount).slice(1))}`;
         return `<div class="codex-usage-hud-overview-total">
-          <div class="codex-usage-hud-overview-estimate"><span>${label}</span><strong>${busy ? "—" : escapeHtml(usageInsightsFormatCost(amount))}</strong></div>
-          ${busy ? "" : `<div><b>${escapeHtml(usageInsightsFormatTokens(tokens))}</b> tokens · ${Number(count || 0).toLocaleString()} ${countUnit}
+          <div class="codex-usage-hud-overview-estimate">
+            <div><span>${escapeHtml(label)}</span>
+              ${feature ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-feature" data-usage-feature="">全部功能</button>' : "<small>USD</small>"}
+            </div>
+            <strong data-unpriced="${amount == null}" aria-label="${escapeHtml(amount == null ? "费用待估" : usageOverviewFormatCost(amount) + " USD")}">${cost}</strong>
+          </div>
+          <div class="codex-usage-hud-overview-meta"><span><b>${escapeHtml(usageInsightsFormatTokens(tokens))}</b> Tokens</span>
+            <span>${Number(count || 0).toLocaleString()} ${countUnit}</span>
             ${requests > 0 ? `<span class="codex-usage-hud-overview-coverage" data-partial="${priced < requests}">已计价 ${priced.toLocaleString()}/${requests.toLocaleString()} 笔</span>` : ""}
-          </div>`}
+          </div>
         </div>`;
       }
 
@@ -762,80 +855,89 @@ TEXT = r"""
         if (!amounts.some((amount) => Number.isFinite(amount) && amount > 0)) {
           const hasUsage = days.some((day) => Number(day?.costCoverage?.totalEventCount) > 0);
           const hasPricedUsage = days.some((day) => Number(day?.costCoverage?.pricedEventCount) > 0);
-          const message = hasPricedUsage ? "本期已计价费用为 $0。" : hasUsage ? "本期用量暂不可计价。" : "本期没有可用的趋势数据。";
-          return `<div class="codex-usage-hud-background-empty">${message}</div>`;
+          const message = hasPricedUsage ? "本期已计价费用为 $0.00" : hasUsage ? "本期费用待估" : "本期暂无费用记录";
+          return `<div class="codex-usage-hud-overview-empty" data-empty="trend">${message}</div>`;
         }
         const peak = Math.max(...amounts.map((amount) => Number.isFinite(amount) ? amount : 0));
-        const exponent = 10 ** Math.floor(Math.log10(peak));
-        const ceiling = Math.ceil(peak / exponent) * exponent;
-        return `<figure class="codex-usage-hud-overview-chart" aria-label="每日会话估算费用">
-          <div class="codex-usage-hud-overview-bars">
+        const exponent = 10 ** Math.floor(Math.log10(peak / 3));
+        const step = [1, 2, 2.5, 5, 10].find((size) => size * exponent >= peak / 3) || 10;
+        const interval = step * exponent;
+        const ceiling = interval * 3;
+        const axis = [ceiling, interval * 2, interval, 0].map((value) =>
+          `<span>$${Number(value.toPrecision(3)).toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>`).join("");
+        return `<figure class="codex-usage-hud-overview-chart" aria-label="每日估算费用">
+          <div class="codex-usage-hud-overview-bars" data-dense="${days.length > 7}">
             ${days.map((day, index) => {
               const amount = amounts[index];
               const coverage = day.costCoverage || {};
               const indicated = Number(coverage.pricedEventCount || 0) < Number(coverage.totalEventCount || 0);
-              const value = amount == null ? "费用待估" : usageInsightsFormatCost(amount);
-              const label = `${day.date} · ${value}${indicated ? "（部分请求未计价）" : ""}`;
+              const value = amount == null ? "费用待估" : usageOverviewFormatCost(amount);
+              const label = `${day.date} · ${amount == null && !coverage.totalEventCount ? "无用量" : value}${indicated && amount != null ? "（部分请求未计价）" : ""}`;
               const showDate = days.length <= 7 || index === days.length - 1 || (index % 7 === 0 && index < days.length - 3);
               const height = Number.isFinite(amount) ? 100 * amount / ceiling : 0;
-              return `<div class="codex-usage-hud-overview-day" tabindex="0" aria-label="${escapeHtml(label)}" data-partial="${indicated}" style="--bar-height:${height.toFixed(2)}%">
+              return `<button type="button" class="codex-usage-hud-overview-day" aria-label="${escapeHtml(label)}" data-latest="${index === days.length - 1}" data-partial="${indicated}" style="--bar-height:${height.toFixed(2)}%">
                 <span aria-hidden="true"></span><small aria-hidden="true">${showDate ? escapeHtml(String(day.date).slice(5).replace("-", "/")) : ""}</small>
                 <span class="codex-usage-hud-overview-chart-tip" aria-hidden="true">${escapeHtml(label)}</span>
-              </div>`;
+              </button>`;
             }).join("")}
           </div>
+          <div class="codex-usage-hud-overview-chart-axis" aria-hidden="true">${axis}</div>
         </figure>`;
       }
 
       function backgroundUsageSessionRankingPanelHtml() {
         const mode = backgroundUsageSessionRankingMode();
         const data = usageInsightsFromPayload();
+        const overview = data?.overview || data;
+        const provider = backgroundUsageState.provider;
+        const selectedView = provider ? overview?.byProvider?.[provider] : overview;
         const state = String(data?.state || data?.status || "").toLowerCase();
         const range = backgroundUsageSessionRankingRange();
-        const scoped = usageInsightsRangeData(data, range);
+        const scoped = usageInsightsRangeData(selectedView, range);
+        const providers = usageOverviewProviderRows(overview, range);
         const totals = scoped.totals;
         const sessions = scoped[mode === "cost" ? "topSessionsByCost" : "topSessionsByUsage"];
+        const count = Number(totals.sessionCount || 0).toLocaleString();
         const selectedId = backgroundUsageState.selectedSessionId;
         const selected = sessions.find((item) => String(item?.id || item?.sessionId || "") === selectedId);
         const error = String(data?.error || usageInsightsState.error || "");
         const loading = !data || state === "idle" || state === "loading";
         const unavailable = error || state === "error" || state === "failed";
-        const rankingRows = sessions.map((session, index) => {
+        const total = usageOverviewTotal("会话估算费用", totals.costUsd ?? (totals.tokens || scoped.costCoverage.totalEventCount ? null : 0),
+          totals.tokens, totals.sessionCount, "个会话", scoped.costCoverage);
+        const rankingRows = backgroundUsageState.view === "ranking" ? sessions.map((session, index) => {
           const id = String(session?.id || session?.sessionId || "");
           const title = usageInsightsRankLabel(session, "sessions");
-          const value = mode === "cost" ? usageInsightsFormatCost(session.costUsd) : usageInsightsFormatTokens(session.tokens);
+          const value = mode === "cost" ? usageOverviewFormatCost(session.costUsd) : usageInsightsFormatTokens(session.tokens);
+          const modelProviders = [...new Set((session.models || []).map((model) => model.provider).filter(Boolean))];
+          const names = (provider ? [provider] : modelProviders.length ? modelProviders : [session.provider]).map(usageOverviewProviderLabel).join("、");
           return `<button type="button" class="codex-usage-hud-overview-rank-row" data-action="background-usage-session-select"
             data-usage-session-id="${escapeHtml(id)}" aria-pressed="${!!id && id === selectedId}" ${id ? "" : "disabled"}>
             <span class="codex-usage-hud-overview-rank-index">${index + 1}</span>
-            <span class="codex-usage-hud-overview-rank-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span><strong>${escapeHtml(value)}</strong>
+            <span class="codex-usage-hud-overview-rank-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+            <span class="codex-usage-hud-overview-rank-provider" title="${escapeHtml(names)}">${escapeHtml(names)}</span><strong>${escapeHtml(value)}</strong>
+            <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span>
           </button>`;
-        }).join("");
-        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
-            data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${loading && !unavailable}">
-          ${usageOverviewHeading("sessions", scoped.background,
-            usageOverviewTotal("会话估算费用", totals.costUsd, totals.tokens, totals.sessionCount, "个会话", scoped.costCoverage, loading || !!unavailable))}
-          <div class="codex-usage-hud-overview-content">
-          ${unavailable
+        }).join("") : "";
+        const content = unavailable
             ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error || "会话用量读取失败。")}</div>`
             : loading ? '<div class="codex-usage-hud-background-empty" role="status">正在汇总会话用量…</div>'
+            : backgroundUsageState.view === "overview" ? usageOverviewBody(total, selectedView, range, providers)
             : `<div class="codex-usage-hud-overview-session">
-                <section><div class="codex-usage-hud-overview-section-head"><h3>高消耗会话 <small>Top 10</small></h3>
-                  <div class="codex-usage-hud-overview-controls" role="group" aria-label="排行依据">
+                <section><div class="codex-usage-hud-overview-section-head"><small>显示 ${sessions.length} 个 · 共 ${count} 个会话</small>
+                  <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-segments" role="group" aria-label="排行依据">
                     <button type="button" data-action="background-usage-sort" data-usage-sort="cost" aria-pressed="${mode === "cost"}">估算费用</button>
                     <button type="button" data-action="background-usage-sort" data-usage-sort="usage" aria-pressed="${mode === "usage"}">Tokens</button>
                   </div></div>
-                  <div class="codex-usage-hud-overview-rank-label"><span>排名</span><span>会话</span><span>${mode === "cost" ? "估算 USD" : "Tokens"}</span></div>
-                  ${rankingRows ? `<div class="codex-usage-hud-overview-rank-scroll" data-overview-rank-mode="${mode}"
-                    tabindex="0" role="region" aria-label="高消耗会话排名">${rankingRows}</div>` : '<div class="codex-usage-hud-background-empty">本期没有可排行的会话。</div>'}
-                </section>
-                <section class="codex-usage-hud-overview-trend">
-                  <div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>按日 · USD</small></div>
-                  ${usageOverviewTrend(data, range)}
+                  ${rankingRows ? `<div class="codex-usage-hud-overview-list-group">
+                    <div class="codex-usage-hud-overview-rank-label"><span>排名</span><span>会话</span><span>供应商</span><span>${mode === "cost" ? "估算费用" : "Tokens"}</span><span aria-hidden="true"></span></div>
+                    <div class="codex-usage-hud-overview-rank-scroll" data-overview-rank-mode="${mode}"
+                      tabindex="0" role="region" aria-label="高消耗会话排名">${rankingRows}</div>
+                  </div>` : '<div class="codex-usage-hud-overview-empty" data-empty="detail">本期没有可排行的会话</div>'}
                 </section>
                 ${selected ? `<section class="codex-usage-hud-overview-rank-detail" data-session-ranking-detail="true">${backgroundUsageSessionRankingDetailHtml(selected, mode)}</section>` : ""}
-              </div>`}
-          </div>
-        </div>`;
+              </div>`;
+        return usageOverviewPanel("sessions", provider ? null : scoped.background, providers, content, loading && !unavailable);
       }
 
       function backgroundUsagePanelHtml() {
@@ -848,33 +950,39 @@ TEXT = r"""
         const data = backgroundUsageState.loadedFilterKey === backgroundUsageFilterKey() ? backgroundUsageState.data : null;
         const summary = data?.summary || {};
         const events = data?.events || [];
-        const featureLabel = data?.filters?.features?.find((item) => item.key === feature)?.label || events[0]?.featureLabel;
+        const featureLabel = feature
+          ? data?.filters?.features?.find((item) => item.key === feature)?.label || events[0]?.featureLabel
+          : "";
         const error = backgroundUsageState.error || (!backgroundUsageBridgeUrl() ? "后台用量当前不可用。" : "");
         const busy = !error && (!data || backgroundUsageState.loading);
         const coverage = { pricedEventCount: summary.pricedRequestCount, totalEventCount: summary.requestCount };
         const selected = events.find((event) => event.eventId === backgroundUsageState.selectedEventId);
-        const rows = grouped
+        const showDetail = backgroundUsageState.view === "ranking" || error || busy;
+        const rows = !showDetail ? "" : grouped
           ? (data?.featureGroups || []).map((group) => backgroundUsageGroupHtml(group)
             + (selected?.featureKey === group.featureKey ? backgroundUsageEventHtml(selected) : "")).join("")
           : events.map(backgroundUsageEventHtml).join("");
         const omitted = !grouped && events.length < Number(summary.eventCount);
         const activeCount = pending ? "sourcePendingEventCount" : "backgroundEventCount";
         const sourceCounts = data && !feature ? { ...counts, [activeCount]: summary.eventCount } : counts;
-        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
-            data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${busy}">
-          ${usageOverviewHeading(scope, backgroundUsageState.range === "all" ? null : sourceCounts,
-            usageOverviewTotal(pending ? "待确认记录估算费用" : featureLabel ? `${escapeHtml(featureLabel)}估算费用` : "已识别后台估算费用",
-              summary.estimatedCostUsd, summary.totalTokens, summary.eventCount, "条记录", coverage, !data))}
-          <section class="codex-usage-hud-overview-content codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
+        const providers = data?.providers || backgroundUsageState.data?.providers || [];
+        const range = backgroundUsageState.range === "all" ? "month" : backgroundUsageSessionRankingRange();
+        const label = pending ? "待确认记录估算费用" : featureLabel ? `${featureLabel}估算费用` : "已识别后台估算费用";
+        const total = usageOverviewTotal(label, summary.estimatedCostUsd, summary.totalTokens,
+          summary.eventCount, "条记录", coverage, { feature });
+        const detail = `<section class="codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
             ${feature ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-feature" data-usage-feature="">‹ 全部功能</button>' : ""}
             ${error ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error)}</div>` : ""}
-            ${rows ? `<div class="codex-usage-hud-overview-list-label">
+            ${rows ? `<div class="codex-usage-hud-overview-list-group"><div class="codex-usage-hud-overview-list-label">
               <span>${grouped ? "后台功能" : "记录时间"}</span><span>${grouped ? "记录数" : "请求数"}</span>
               <span>Tokens</span><span>估算费用</span><span aria-hidden="true"></span>
-            </div>${rows}` : !error ? `<div class="codex-usage-hud-background-empty" role="status">${busy ? "正在读取后台用量…" : "当前范围没有记录。"}</div>` : ""}
+            </div>${rows}</div>` : !error ? `<div class="codex-usage-hud-overview-empty" data-empty="detail" role="status">${busy ? "正在读取后台用量…" : "本期暂无记录"}</div>` : ""}
             ${omitted ? `<p class="codex-usage-hud-overview-detail-note">显示最近 ${events.length} 条，共 ${summary.eventCount} 条</p>` : ""}
-          </section>
-        </div>`;
+          </section>`;
+        const content = showDetail ? detail : usageOverviewBody(total, data, range, providers);
+        return usageOverviewPanel(scope,
+          backgroundUsageState.range === "all" || backgroundUsageState.provider ? null : sourceCounts,
+          providers, content, busy);
       }
 
       function backgroundUsageFilterKey() {
@@ -883,6 +991,7 @@ TEXT = r"""
           backgroundUsageState.scope,
           backgroundUsageState.feature,
           backgroundUsageState.model,
+          backgroundUsageState.provider,
         ]);
       }
 
@@ -894,7 +1003,7 @@ TEXT = r"""
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
         const content = panel.querySelector(".codex-usage-hud-overview-content");
         const ranking = panel.querySelector("[data-overview-rank-mode]");
-        if (filterKey && content) backgroundUsageBodyScrollTops.set(filterKey, content.scrollTop);
+        if (filterKey && content) backgroundUsageBodyScrollTops.set(filterKey + content.getAttribute("aria-labelledby"), content.scrollTop);
         if (ranking) backgroundUsageRankScrollTops.set(filterKey + ranking.dataset.overviewRankMode, ranking.scrollTop);
       }
 
@@ -906,7 +1015,7 @@ TEXT = r"""
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
         const content = panel.querySelector(".codex-usage-hud-overview-content");
         const ranking = panel.querySelector("[data-overview-rank-mode]");
-        if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey) || 0;
+        if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey + content.getAttribute("aria-labelledby")) || 0;
         if (ranking) ranking.scrollTop = backgroundUsageRankScrollTops.get(filterKey + ranking.dataset.overviewRankMode) || 0;
         if (backgroundUsageJumpEventId !== backgroundUsageState.selectedEventId) backgroundUsageJumpEventId = "";
         if (backgroundUsageJumpEventId) {
@@ -986,7 +1095,7 @@ TEXT = r"""
         if (!modal || modal.hidden || settingsActiveTab !== "backgroundUsage") return;
         const body = modal.querySelector(".codex-usage-hud-settings-body");
         if (!body) return;
-        const focusSelector = "[data-action], [data-overview-rank-mode], .codex-usage-hud-overview-day";
+        const focusSelector = "[data-action], [data-overview-rank-mode], [data-usage-provider-select], .codex-usage-hud-overview-day";
         const focused = document.activeElement?.closest?.(focusSelector);
         const focusKey = (node) => JSON.stringify([node.dataset, node.getAttribute("aria-label")]);
         const key = focused && body.contains(focused) ? focusKey(focused) : "";
@@ -994,8 +1103,9 @@ TEXT = r"""
         body.innerHTML = backgroundUsagePanelHtml();
         restoreBackgroundUsageScrollPositions();
         if (key) {
-          Array.from(body.querySelectorAll(focusSelector))
-            .find((node) => focusKey(node) === key)?.focus({ preventScroll: true });
+          const replacement = Array.from(body.querySelectorAll(focusSelector)).find((node) => focusKey(node) === key);
+          (replacement || (focused?.dataset.action === "background-usage-provider"
+            ? body.querySelector("[data-usage-provider-select]") : null))?.focus({ preventScroll: true });
         }
       }
 
@@ -1298,6 +1408,7 @@ TEXT = r"""
               scope: backgroundUsageState.scope || "background",
               feature: backgroundUsageState.feature,
               model: backgroundUsageState.model,
+              provider: backgroundUsageState.provider,
               eventId: requestedEventId,
             },
           },
@@ -1317,6 +1428,7 @@ TEXT = r"""
         url.searchParams.set("scope", backgroundUsageState.scope || "background");
         if (backgroundUsageState.feature) url.searchParams.set("feature", backgroundUsageState.feature);
         if (backgroundUsageState.model) url.searchParams.set("model", backgroundUsageState.model);
+        if (backgroundUsageState.provider) url.searchParams.set("provider", backgroundUsageState.provider);
         if (requestedEventId) url.searchParams.set("eventId", requestedEventId);
         try {
           const response = await fetchBackgroundUsageWithTimeout(url.toString());
@@ -1438,6 +1550,8 @@ TEXT = r"""
             backgroundUsageState.feature = "";
             backgroundUsageState.model = "";
             backgroundUsageState.selectedSessionId = "";
+            backgroundUsageState.view = "ranking";
+            backgroundUsageState.provider = "";
             const eventId = String(response.eventId || openEventId || response?.payload?.selectedEventId || "");
             const preview = backgroundUsageSelectedDetail(response.payload, eventId);
             const opened = preview || response?.payload?.events?.find((record) => record.eventId === eventId);
@@ -1487,6 +1601,8 @@ TEXT = r"""
           backgroundUsageState.scope = "background";
           backgroundUsageState.model = "";
           backgroundUsageState.selectedSessionId = "";
+          backgroundUsageState.view = "ranking";
+          backgroundUsageState.provider = "";
           backgroundUsageState.selectedEventId = openEventId;
           backgroundUsageJumpEventId = openEventId;
           backgroundUsageState.data = null;
@@ -1588,6 +1704,7 @@ TEXT = r"""
       backgroundUsageSessionRankingDetailHtml,
       backgroundUsageSessionRankingPanelHtml,
       backgroundUsagePanelHtml,
+      selectBackgroundUsageProvider,
       backgroundUsageFilterKey,
       captureBackgroundUsageScrollPositions,
       restoreBackgroundUsageScrollPositions,

@@ -140,6 +140,7 @@ def build_usage_insights_payload(
             week_start,
             rolling_week_start=rolling_week_start,
             included_providers=included_providers,
+            provider_breakdown=True,
         )
     )
     background_by_window = {
@@ -147,18 +148,22 @@ def build_usage_insights_payload(
         "week": _background_summary(context, "7d"),
         "month": _background_summary(context, "30d"),
     }
+    overview = payload.get("overview", payload)
+    provider_views = overview.get("byProvider", {}) if isinstance(overview, dict) else {}
+    views = [payload, *([overview] if overview is not payload else []), *provider_views.values()]
+    windows = ("today", "week", "month")
+    rank_fields = ("sessions", "topSessionsByUsage", "topSessionsByCost")
     title_cache: dict[str, str] = {}
     bulk_titles = getattr(getattr(context, "active_session_tracker", None), "titles_from_thread_ids", None)
     if callable(bulk_titles):
         missing_ids = set()
-        for name in ("today", "week", "month"):
-            window = payload.get(name)
-            if not isinstance(window, Mapping):
-                continue
-            for field in ("sessions", "topSessionsByUsage", "topSessionsByCost"):
-                for row in window.get(field) or []:
-                    if isinstance(row, Mapping) and row.get("sessionId") and not row.get("title"):
-                        missing_ids.add(str(row["sessionId"]))
+        for view in views:
+            for name in windows:
+                window = view.get(name) or {}
+                for field in rank_fields:
+                    for row in window.get(field) or []:
+                        if isinstance(row, Mapping) and row.get("sessionId") and not row.get("title"):
+                            missing_ids.add(str(row["sessionId"]))
         try:
             title_cache = {
                 session_id: " ".join(str(title or "").split()) or f"会话 {session_id[:8]}"
@@ -166,58 +171,43 @@ def build_usage_insights_payload(
             }
         except Exception:
             pass
-    for window_name in ("today", "week", "month"):
-        raw_window = payload.get(window_name)
-        window = dict(raw_window) if isinstance(raw_window, Mapping) else {}
-        totals = dict(window.get("totals") or {})
-        coverage = dict(totals.get("costCoverage") or {})
 
-        def project_sessions(value: object) -> list[dict[str, object]]:
-            sessions: list[dict[str, object]] = []
-            if not isinstance(value, list):
-                return sessions
-            for raw_session in value:
-                if not isinstance(raw_session, Mapping):
-                    continue
-                session = dict(raw_session)
-                session_id = str(session.get("sessionId") or "").strip()
-                can_activate = bool(session.get("canActivate")) and bool(session_id)
-                title = " ".join(str(session.get("title") or "").split())
-                if session_id and not title:
-                    title = title_cache.get(session_id, "") or _session_title(
-                        context, session_id
-                    )
-                if session_id and title:
-                    title_cache[session_id] = title
-                session.update(
-                    {
-                        "id": session_id,
-                        "title": title or "未命名会话",
-                        "actionable": can_activate,
-                    }
-                )
-                sessions.append(session)
+    def project_sessions(value: object) -> list[dict[str, object]]:
+        sessions: list[dict[str, object]] = []
+        if not isinstance(value, list):
             return sessions
+        for raw_session in value:
+            if not isinstance(raw_session, Mapping):
+                continue
+            session = dict(raw_session)
+            session_id = str(session.get("sessionId") or "").strip()
+            can_activate = bool(session.get("canActivate")) and bool(session_id)
+            title = " ".join(str(session.get("title") or "").split())
+            if session_id and not title:
+                title = title_cache.get(session_id, "") or _session_title(
+                    context, session_id
+                )
+            if session_id and title:
+                title_cache[session_id] = title
+            session.update(id=session_id, title=title or "未命名会话", actionable=can_activate)
+            sessions.append(session)
+        return sessions
 
-        sessions = project_sessions(window.get("sessions"))
-        totals["sessionCount"] = max(
-            len(sessions), int(totals.get("sessionCount") or 0)
-        )
-        window.update(
-            {
-                "totals": totals,
-                "costCoverage": coverage,
-                "sessions": sessions,
-                "topSessionsByUsage": project_sessions(
-                    window.get("topSessionsByUsage")
-                ),
-                "topSessionsByCost": project_sessions(
-                    window.get("topSessionsByCost")
-                ),
-                "background": background_by_window[window_name],
-            }
-        )
-        payload[window_name] = window
+    for view in views:
+        for name in windows:
+            raw_window = view.get(name)
+            window = dict(raw_window) if isinstance(raw_window, Mapping) else {}
+            totals = dict(window.get("totals") or {})
+            for field in rank_fields:
+                if field in window:
+                    window[field] = project_sessions(window[field])
+            totals["sessionCount"] = max(
+                len(window.get("sessions", [])), int(totals.get("sessionCount") or 0)
+            )
+            window.update(totals=totals, costCoverage=dict(totals.get("costCoverage") or {}))
+            if view is payload or view is overview:
+                window["background"] = background_by_window[name]
+            view[name] = window
     payload.update(
         {
             "state": "ready" if bool(payload.get("ready")) else "idle",
@@ -433,15 +423,13 @@ class UsageInsightsProjector:
         start_at: datetime,
         limit: int,
         last_day: str = "",
+        session_entries: Mapping[str, _UsageCacheEntry] | None = None,
     ) -> dict[str, object]:
         total = _UsageInsightAggregate()
         provider_totals: dict[str, _UsageInsightAggregate] = {}
         model_totals: dict[tuple[str, str], _UsageInsightAggregate] = {}
-        session_entries = {
-            entry.session_id: entry
-            for entry in entries
-            if entry.session_id
-        }
+        if session_entries is None:
+            session_entries = {entry.session_id: entry for entry in entries if entry.session_id}
         session_groups: dict[str, _UsageInsightSessionAggregate] = {}
 
         def root_session(
@@ -727,6 +715,7 @@ class UsageInsightsProjector:
         rolling_week_start: datetime | None = None,
         included_providers: Iterable[str] | None = None,
         limit: int = 8,
+        provider_breakdown: bool = False,
     ) -> dict[str, object]:
         """Project already-cached usage contributions without filesystem work."""
         sessions_root = canonical_usage_path(sessions_root)
@@ -753,24 +742,54 @@ class UsageInsightsProjector:
             and entry.week_start == week_start
             and entry.month_start == month_start
             and path_under_usage_roots(path, scan_roots)
-            and (providers is None or entry.model_provider in providers)
         ]
-        deleted_entries = list(self._state._deleted_entries) if ready else []
-        if providers is not None:
-            deleted_entries = [
-                entry
-                for entry in deleted_entries
-                if entry.model_provider in providers
-            ]
-        entries.extend(deleted_entries)
+        if ready:
+            entries.extend(self._state._deleted_entries)
         row_limit = max(1, min(100, int(limit)))
         insights_week_start = rolling_week_start or week_start
         local_today = (rolling_week_start + timedelta(days=6) if rolling_week_start
                        else day_start.replace(hour=0, minute=0, second=0, microsecond=0))
         last_day = local_today.date().isoformat()
         calendar_month_start = local_today - timedelta(days=29)
-        daily_trend = self._daily_trend(entries, local_today) if ready else []
-        return {
+
+        def project(
+            selected: list[_UsageCacheEntry],
+            *,
+            session_entries: Mapping[str, _UsageCacheEntry] | None = None,
+            breakdown: bool = False,
+        ) -> dict[str, object]:
+            view = {
+                name: self._window_insights(
+                    selected, window=window, start_at=start_at, limit=row_limit,
+                    last_day=end_day, session_entries=session_entries,
+                )
+                for name, window, start_at, end_day in (
+                    ("today", "rolling_day", local_today, last_day),
+                    ("week", "rolling_week" if rolling_week_start else "week",
+                     insights_week_start, last_day if rolling_week_start else ""),
+                    ("month", "rolling_month", calendar_month_start, last_day),
+                )
+            }
+            if breakdown:
+                by_provider: dict[str, list[_UsageCacheEntry]] = {}
+                by_session = {entry.session_id: entry for entry in selected if entry.session_id}
+                for entry in selected:
+                    by_provider.setdefault(entry.model_provider or "unknown", []).append(entry)
+                view["byProvider"] = {
+                    provider: project(group, session_entries=by_session)
+                    for provider, group in sorted(by_provider.items())
+                }
+            if session_entries is not None:
+                for window in view.values():
+                    for field in ("sessions", "models", "providers"):
+                        window.pop(field)
+            view["dailyTrend"] = self._daily_trend(selected, local_today) if ready else []
+            return view
+
+        filtered = entries if providers is None else [
+            entry for entry in entries if entry.model_provider in providers
+        ]
+        payload = {
             "ready": ready,
             "revision": int(self._state._insights_revision),
             "generatedAt": (
@@ -779,29 +798,11 @@ class UsageInsightsProjector:
                 else ""
             ),
             "providerScope": sorted(providers) if providers is not None else None,
-            "today": self._window_insights(
-                entries,
-                window="rolling_day",
-                start_at=local_today,
-                limit=row_limit,
-                last_day=last_day,
-            ),
-            "week": self._window_insights(
-                entries,
-                window=("rolling_week" if rolling_week_start is not None else "week"),
-                start_at=insights_week_start,
-                limit=row_limit,
-                last_day=last_day if rolling_week_start else "",
-            ),
-            "month": self._window_insights(
-                entries,
-                window="rolling_month",
-                start_at=calendar_month_start,
-                limit=row_limit,
-                last_day=last_day,
-            ),
-            "dailyTrend": daily_trend,
+            **project(filtered, breakdown=provider_breakdown and providers is None),
         }
+        if provider_breakdown and providers is not None:
+            payload["overview"] = project(entries, breakdown=True)
+        return payload
 
 
 class UsageInsightsWorker:

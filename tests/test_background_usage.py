@@ -1099,6 +1099,14 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                         ("e", UNKNOWN_ID, 5, midnight + 1, "gpt-test", 500, None),
                     ],
                 )
+                connection.execute("UPDATE background_events SET provider='openai' WHERE event_id=?", (BACKGROUND_ID,))
+                connection.execute(
+                    """INSERT INTO background_request_observations(
+                        request_id, thread_id, turn_id, feature_key, prompt, provider,
+                        model, started_at, session_ids_json
+                    ) VALUES ('c', ?, '', '', '', 'azure', 'other', ?, '[]')""",
+                    (BACKGROUND_ID, midnight + 2),
+                )
 
             known = store.query(scope="background", model="gpt-test", now=now)
             self.assertEqual(known["summary"]["eventCount"], 1)
@@ -1116,6 +1124,15 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertIsNone(pending["summary"]["estimatedCostUsd"])
             self.assertEqual(pending["events"][0]["eventId"], UNKNOWN_ID)
             self.assertEqual(pending["featureGroups"], [])
+            azure = store.query(scope="background", provider=" Azure ", now=now)
+            self.assertEqual(azure["summary"]["totalTokens"], 400)
+            self.assertEqual(azure["summary"]["estimatedCostUsd"], 0.30)
+            self.assertEqual(azure["dailyTrend"][-1]["costUsd"], 0.30)
+            self.assertEqual(azure["events"][0]["models"], ["other"])
+            self.assertEqual({row["provider"] for row in azure["providers"]}, {"openai", "azure"})
+            unknown = store.query(scope="source_pending", provider="unknown", now=now)
+            self.assertEqual(unknown["summary"]["requestCount"], 1)
+            self.assertIsNone(unknown["dailyTrend"][-1]["costUsd"])
 
     def test_background_feature_groups_include_records_beyond_list_limit(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

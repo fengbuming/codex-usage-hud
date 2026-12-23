@@ -299,6 +299,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   const backgroundUsageState = {
     range: "7d",
     scope: "sessions",
+    view: "overview",
+    provider: "",
     rankBy: "cost",
     feature: "",
     model: "",

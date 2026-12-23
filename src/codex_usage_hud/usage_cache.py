@@ -520,6 +520,7 @@ class UsageSummaryCache:
         rolling_week_start: datetime | None = None,
         included_providers: Iterable[str] | None = None,
         limit: int = 8,
+        provider_breakdown: bool = False,
     ) -> dict[str, object]:
         return self._insights_projector.insights(
             sessions_root,
@@ -528,6 +529,7 @@ class UsageSummaryCache:
             rolling_week_start=rolling_week_start,
             included_providers=included_providers,
             limit=limit,
+            provider_breakdown=provider_breakdown,
         )
 
     def summarize(

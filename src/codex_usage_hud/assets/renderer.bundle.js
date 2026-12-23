@@ -642,6 +642,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   const backgroundUsageState = {
     range: "7d",
     scope: "sessions",
+    view: "overview",
+    provider: "",
     rankBy: "cost",
     feature: "",
     model: "",
@@ -8188,9 +8190,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           </span>
           <span>${Number(count || 0).toLocaleString()}</span>
           <span>${escapeHtml(usageInsightsFormatTokens(tokens))}</span>
-          <span title="${escapeHtml(coverage)}">${escapeHtml(usageInsightsFormatCost(cost))}
+          <span title="${escapeHtml(coverage)}">${escapeHtml(usageOverviewFormatCost(cost))}
             ${coverage ? `<small>${escapeHtml(coverage)}</small>` : ""}</span>
-          <span class="codex-usage-hud-overview-chevron" aria-hidden="true">›</span>
+          <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span>
         </button>`;
       }
 
@@ -8400,7 +8402,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         `;
       }
 
-      function usageOverviewHeading(scope, count, total) {
+      function usageOverviewProviderLabel(key) {
+        if (!key || key === "unknown") return "未知供应商";
+        return providerRegistryDisplayName(currentPayload()?.settings, key);
+      }
+
+      function usageOverviewHeading(scope, count, providers) {
         const range = backgroundUsageState.range;
         const ranges = [["today", "今天"], ["7d", "近 7 天"], ["30d", "近 30 天"]];
         if (range === "all") ranges.push(["all", "全部"]);
@@ -8409,27 +8416,115 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           ["background", "已识别后台", count?.backgroundEventCount],
           ["source_pending", "来源待确认", count?.sourcePendingEventCount],
         ];
+        const registry = currentPayload()?.settings?.provider_registry || {};
+        const selected = backgroundUsageState.provider;
+        const keys = Array.from(new Set([...providers.map((row) => row.provider), ...Object.keys(registry), selected]))
+          .filter(Boolean).sort((a, b) => (a === "unknown") - (b === "unknown") || usageOverviewProviderLabel(a).localeCompare(usageOverviewProviderLabel(b)));
+        const view = backgroundUsageState.view;
+        const detailLabel = scope === "sessions" ? "高消耗会话" : scope === "source_pending" ? "待确认用量明细" : "后台用量明细";
         return `<header class="codex-usage-hud-overview-heading">
-          <div><h2>${scope === "sessions" ? "用量总览" : scope === "source_pending" ? "来源待确认" : "后台用量"}</h2>
-            <div class="codex-usage-hud-overview-controls" role="group" aria-label="日期范围">
-              ${ranges.map(([key, label]) => `<button type="button" data-action="background-usage-range" data-background-range="${key}" aria-pressed="${range === key}">${label}</button>`).join("")}
+          <div><h2>用量总览</h2>
+            <div class="codex-usage-hud-overview-filters">
+              <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-segments" role="group" aria-label="日期范围">
+                ${ranges.map(([key, label]) => `<button type="button" data-action="background-usage-range" data-background-range="${key}" aria-pressed="${range === key}">${label}</button>`).join("")}
+              </div>
+              <span class="codex-usage-hud-overview-provider-filter" data-filtered="${!!selected}">
+                <select class="codex-usage-hud-overview-provider-select" data-usage-provider-select="true" aria-label="筛选供应商">
+                  <option value="">全部供应商</option>
+                  ${keys.map((key) => `<option value="${escapeHtml(key)}" ${selected === key ? "selected" : ""}>${escapeHtml(usageOverviewProviderLabel(key))}</option>`).join("")}
+                </select>
+              </span>
             </div>
           </div>
-          ${total}
-          <div class="codex-usage-hud-overview-controls" role="group" aria-label="用量来源">
-            ${scopes.map(([key, label, value]) => `<button type="button" data-action="background-usage-scope" data-usage-scope="${key}" aria-pressed="${scope === key}">${label}${value == null ? "" : ` <small>${Number(value).toLocaleString()}</small>`}</button>`).join("")}
+          <div class="codex-usage-hud-overview-navigation">
+            <div class="codex-usage-hud-overview-tabs" role="tablist" aria-label="查看内容">
+              ${[["overview", "总览"], ["ranking", detailLabel]].map(([key, label]) => `
+                <button type="button" id="${rootId}-usage-${key}" role="tab" aria-controls="${rootId}-usage-panel"
+                  aria-selected="${view === key}" tabindex="${view === key ? 0 : -1}" data-action="background-usage-view" data-usage-view="${key}">${label}</button>`).join("")}
+            </div>
+            <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-sources" role="group" aria-label="用量来源">
+              ${scopes.map(([key, label, value]) => `<button type="button" data-action="background-usage-scope" data-usage-scope="${key}" aria-pressed="${scope === key}">${label}${Number(value) > 0 ? ` <small>${Number(value).toLocaleString()}</small>` : ""}</button>`).join("")}
+            </div>
           </div>
         </header>`;
       }
 
-      function usageOverviewTotal(label, amount, tokens, count, countUnit, coverage, busy = false) {
+      function usageOverviewProviderRows(overview, range) {
+        if (!overview?.byProvider) return usageInsightsRangeData(overview, range).providers;
+        return Object.entries(overview.byProvider).flatMap(([provider, view]) => {
+          const totals = view[range]?.totals || {};
+          return totals.tokens || totals.costCoverage?.totalEventCount ? [{ provider, ...totals }] : [];
+        });
+      }
+
+      function usageOverviewBody(total, data, range, providers) {
+        const selected = backgroundUsageState.provider;
+        const combined = providers.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0);
+        const rows = [...providers].sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1)).map((row) => {
+          const name = usageOverviewProviderLabel(row.provider);
+          const width = combined > 0 ? Math.max(0, Math.min(100, 100 * (Number(row.costUsd) || 0) / combined)) : 0;
+          return `<button type="button" class="codex-usage-hud-overview-provider-row" data-action="background-usage-provider"
+            data-usage-provider="${escapeHtml(row.provider)}" aria-pressed="${selected === row.provider}">
+            <span class="codex-usage-hud-overview-provider-icon" aria-hidden="true">${escapeHtml(row.provider === "unknown" ? "?" : [...name][0]?.toUpperCase())}</span>
+            <span><span class="codex-usage-hud-overview-provider-line"><span title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+              <strong data-unpriced="${row.costUsd == null}">${escapeHtml(row.costUsd == null ? "待估" : usageOverviewFormatCost(row.costUsd))}</strong></span>
+              <span class="codex-usage-hud-overview-provider-share" aria-hidden="true"><i style="width:${width}%"></i></span></span>
+            <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span></button>`;
+        }).join("");
+        return `<div class="codex-usage-hud-overview-board">
+          <section class="codex-usage-hud-overview-summary">
+            ${total}
+            <div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>${backgroundUsageState.range === "all" ? "近 30 天" : "按日"} · USD</small></div>
+            ${usageOverviewTrend(data, range)}
+          </section>
+          <section class="codex-usage-hud-overview-providers" aria-label="供应商分布">
+            <div class="codex-usage-hud-overview-section-head"><h3>供应商分布</h3>
+              ${selected ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-provider" data-usage-provider="">查看全部</button>' : ""}
+            </div>
+            <p>按估算费用占比</p>
+            ${rows ? `<div class="codex-usage-hud-overview-provider-list">${rows}</div>`
+              : '<div class="codex-usage-hud-overview-empty" data-empty="providers">本期暂无供应商用量</div>'}
+          </section>
+        </div>`;
+      }
+
+      function selectBackgroundUsageProvider(provider) {
+        if (provider === backgroundUsageState.provider) return;
+        backgroundUsageState.provider = provider;
+        backgroundUsageState.selectedSessionId = "";
+        collapseBackgroundUsageDetail();
+        void loadBackgroundUsage();
+      }
+
+      function usageOverviewPanel(scope, count, providers, content, busy) {
+        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
+          data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${busy}">
+          ${usageOverviewHeading(scope, count, providers)}
+          <div class="codex-usage-hud-overview-content" id="${rootId}-usage-panel" role="tabpanel"
+            aria-labelledby="${rootId}-usage-${backgroundUsageState.view}" tabindex="0">${content}</div>
+        </div>`;
+      }
+
+      function usageOverviewFormatCost(amount) {
+        return Number(amount) === 0 && amount != null ? "$0.00" : usageInsightsFormatCost(amount);
+      }
+
+      function usageOverviewTotal(label, amount, tokens, count, countUnit, coverage, { feature = "" } = {}) {
         const priced = Number(coverage?.pricedEventCount || 0);
         const requests = Number(coverage?.totalEventCount || 0);
+        const cost = amount == null ? '费用待估'
+          : `<span aria-hidden="true">$</span>${escapeHtml(usageOverviewFormatCost(amount).slice(1))}`;
         return `<div class="codex-usage-hud-overview-total">
-          <div class="codex-usage-hud-overview-estimate"><span>${label}</span><strong>${busy ? "—" : escapeHtml(usageInsightsFormatCost(amount))}</strong></div>
-          ${busy ? "" : `<div><b>${escapeHtml(usageInsightsFormatTokens(tokens))}</b> tokens · ${Number(count || 0).toLocaleString()} ${countUnit}
+          <div class="codex-usage-hud-overview-estimate">
+            <div><span>${escapeHtml(label)}</span>
+              ${feature ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-feature" data-usage-feature="">全部功能</button>' : "<small>USD</small>"}
+            </div>
+            <strong data-unpriced="${amount == null}" aria-label="${escapeHtml(amount == null ? "费用待估" : usageOverviewFormatCost(amount) + " USD")}">${cost}</strong>
+          </div>
+          <div class="codex-usage-hud-overview-meta"><span><b>${escapeHtml(usageInsightsFormatTokens(tokens))}</b> Tokens</span>
+            <span>${Number(count || 0).toLocaleString()} ${countUnit}</span>
             ${requests > 0 ? `<span class="codex-usage-hud-overview-coverage" data-partial="${priced < requests}">已计价 ${priced.toLocaleString()}/${requests.toLocaleString()} 笔</span>` : ""}
-          </div>`}
+          </div>
         </div>`;
       }
 
@@ -8440,80 +8535,89 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (!amounts.some((amount) => Number.isFinite(amount) && amount > 0)) {
           const hasUsage = days.some((day) => Number(day?.costCoverage?.totalEventCount) > 0);
           const hasPricedUsage = days.some((day) => Number(day?.costCoverage?.pricedEventCount) > 0);
-          const message = hasPricedUsage ? "本期已计价费用为 $0。" : hasUsage ? "本期用量暂不可计价。" : "本期没有可用的趋势数据。";
-          return `<div class="codex-usage-hud-background-empty">${message}</div>`;
+          const message = hasPricedUsage ? "本期已计价费用为 $0.00" : hasUsage ? "本期费用待估" : "本期暂无费用记录";
+          return `<div class="codex-usage-hud-overview-empty" data-empty="trend">${message}</div>`;
         }
         const peak = Math.max(...amounts.map((amount) => Number.isFinite(amount) ? amount : 0));
-        const exponent = 10 ** Math.floor(Math.log10(peak));
-        const ceiling = Math.ceil(peak / exponent) * exponent;
-        return `<figure class="codex-usage-hud-overview-chart" aria-label="每日会话估算费用">
-          <div class="codex-usage-hud-overview-bars">
+        const exponent = 10 ** Math.floor(Math.log10(peak / 3));
+        const step = [1, 2, 2.5, 5, 10].find((size) => size * exponent >= peak / 3) || 10;
+        const interval = step * exponent;
+        const ceiling = interval * 3;
+        const axis = [ceiling, interval * 2, interval, 0].map((value) =>
+          `<span>$${Number(value.toPrecision(3)).toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>`).join("");
+        return `<figure class="codex-usage-hud-overview-chart" aria-label="每日估算费用">
+          <div class="codex-usage-hud-overview-bars" data-dense="${days.length > 7}">
             ${days.map((day, index) => {
               const amount = amounts[index];
               const coverage = day.costCoverage || {};
               const indicated = Number(coverage.pricedEventCount || 0) < Number(coverage.totalEventCount || 0);
-              const value = amount == null ? "费用待估" : usageInsightsFormatCost(amount);
-              const label = `${day.date} · ${value}${indicated ? "（部分请求未计价）" : ""}`;
+              const value = amount == null ? "费用待估" : usageOverviewFormatCost(amount);
+              const label = `${day.date} · ${amount == null && !coverage.totalEventCount ? "无用量" : value}${indicated && amount != null ? "（部分请求未计价）" : ""}`;
               const showDate = days.length <= 7 || index === days.length - 1 || (index % 7 === 0 && index < days.length - 3);
               const height = Number.isFinite(amount) ? 100 * amount / ceiling : 0;
-              return `<div class="codex-usage-hud-overview-day" tabindex="0" aria-label="${escapeHtml(label)}" data-partial="${indicated}" style="--bar-height:${height.toFixed(2)}%">
+              return `<button type="button" class="codex-usage-hud-overview-day" aria-label="${escapeHtml(label)}" data-latest="${index === days.length - 1}" data-partial="${indicated}" style="--bar-height:${height.toFixed(2)}%">
                 <span aria-hidden="true"></span><small aria-hidden="true">${showDate ? escapeHtml(String(day.date).slice(5).replace("-", "/")) : ""}</small>
                 <span class="codex-usage-hud-overview-chart-tip" aria-hidden="true">${escapeHtml(label)}</span>
-              </div>`;
+              </button>`;
             }).join("")}
           </div>
+          <div class="codex-usage-hud-overview-chart-axis" aria-hidden="true">${axis}</div>
         </figure>`;
       }
 
       function backgroundUsageSessionRankingPanelHtml() {
         const mode = backgroundUsageSessionRankingMode();
         const data = usageInsightsFromPayload();
+        const overview = data?.overview || data;
+        const provider = backgroundUsageState.provider;
+        const selectedView = provider ? overview?.byProvider?.[provider] : overview;
         const state = String(data?.state || data?.status || "").toLowerCase();
         const range = backgroundUsageSessionRankingRange();
-        const scoped = usageInsightsRangeData(data, range);
+        const scoped = usageInsightsRangeData(selectedView, range);
+        const providers = usageOverviewProviderRows(overview, range);
         const totals = scoped.totals;
         const sessions = scoped[mode === "cost" ? "topSessionsByCost" : "topSessionsByUsage"];
+        const count = Number(totals.sessionCount || 0).toLocaleString();
         const selectedId = backgroundUsageState.selectedSessionId;
         const selected = sessions.find((item) => String(item?.id || item?.sessionId || "") === selectedId);
         const error = String(data?.error || usageInsightsState.error || "");
         const loading = !data || state === "idle" || state === "loading";
         const unavailable = error || state === "error" || state === "failed";
-        const rankingRows = sessions.map((session, index) => {
+        const total = usageOverviewTotal("会话估算费用", totals.costUsd ?? (totals.tokens || scoped.costCoverage.totalEventCount ? null : 0),
+          totals.tokens, totals.sessionCount, "个会话", scoped.costCoverage);
+        const rankingRows = backgroundUsageState.view === "ranking" ? sessions.map((session, index) => {
           const id = String(session?.id || session?.sessionId || "");
           const title = usageInsightsRankLabel(session, "sessions");
-          const value = mode === "cost" ? usageInsightsFormatCost(session.costUsd) : usageInsightsFormatTokens(session.tokens);
+          const value = mode === "cost" ? usageOverviewFormatCost(session.costUsd) : usageInsightsFormatTokens(session.tokens);
+          const modelProviders = [...new Set((session.models || []).map((model) => model.provider).filter(Boolean))];
+          const names = (provider ? [provider] : modelProviders.length ? modelProviders : [session.provider]).map(usageOverviewProviderLabel).join("、");
           return `<button type="button" class="codex-usage-hud-overview-rank-row" data-action="background-usage-session-select"
             data-usage-session-id="${escapeHtml(id)}" aria-pressed="${!!id && id === selectedId}" ${id ? "" : "disabled"}>
             <span class="codex-usage-hud-overview-rank-index">${index + 1}</span>
-            <span class="codex-usage-hud-overview-rank-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span><strong>${escapeHtml(value)}</strong>
+            <span class="codex-usage-hud-overview-rank-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+            <span class="codex-usage-hud-overview-rank-provider" title="${escapeHtml(names)}">${escapeHtml(names)}</span><strong>${escapeHtml(value)}</strong>
+            <span class="codex-usage-hud-overview-chevron" aria-hidden="true"></span>
           </button>`;
-        }).join("");
-        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
-            data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${loading && !unavailable}">
-          ${usageOverviewHeading("sessions", scoped.background,
-            usageOverviewTotal("会话估算费用", totals.costUsd, totals.tokens, totals.sessionCount, "个会话", scoped.costCoverage, loading || !!unavailable))}
-          <div class="codex-usage-hud-overview-content">
-          ${unavailable
+        }).join("") : "";
+        const content = unavailable
             ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error || "会话用量读取失败。")}</div>`
             : loading ? '<div class="codex-usage-hud-background-empty" role="status">正在汇总会话用量…</div>'
+            : backgroundUsageState.view === "overview" ? usageOverviewBody(total, selectedView, range, providers)
             : `<div class="codex-usage-hud-overview-session">
-                <section><div class="codex-usage-hud-overview-section-head"><h3>高消耗会话 <small>Top 10</small></h3>
-                  <div class="codex-usage-hud-overview-controls" role="group" aria-label="排行依据">
+                <section><div class="codex-usage-hud-overview-section-head"><small>显示 ${sessions.length} 个 · 共 ${count} 个会话</small>
+                  <div class="codex-usage-hud-overview-controls codex-usage-hud-overview-segments" role="group" aria-label="排行依据">
                     <button type="button" data-action="background-usage-sort" data-usage-sort="cost" aria-pressed="${mode === "cost"}">估算费用</button>
                     <button type="button" data-action="background-usage-sort" data-usage-sort="usage" aria-pressed="${mode === "usage"}">Tokens</button>
                   </div></div>
-                  <div class="codex-usage-hud-overview-rank-label"><span>排名</span><span>会话</span><span>${mode === "cost" ? "估算 USD" : "Tokens"}</span></div>
-                  ${rankingRows ? `<div class="codex-usage-hud-overview-rank-scroll" data-overview-rank-mode="${mode}"
-                    tabindex="0" role="region" aria-label="高消耗会话排名">${rankingRows}</div>` : '<div class="codex-usage-hud-background-empty">本期没有可排行的会话。</div>'}
-                </section>
-                <section class="codex-usage-hud-overview-trend">
-                  <div class="codex-usage-hud-overview-section-head"><h3>费用走势</h3><small>按日 · USD</small></div>
-                  ${usageOverviewTrend(data, range)}
+                  ${rankingRows ? `<div class="codex-usage-hud-overview-list-group">
+                    <div class="codex-usage-hud-overview-rank-label"><span>排名</span><span>会话</span><span>供应商</span><span>${mode === "cost" ? "估算费用" : "Tokens"}</span><span aria-hidden="true"></span></div>
+                    <div class="codex-usage-hud-overview-rank-scroll" data-overview-rank-mode="${mode}"
+                      tabindex="0" role="region" aria-label="高消耗会话排名">${rankingRows}</div>
+                  </div>` : '<div class="codex-usage-hud-overview-empty" data-empty="detail">本期没有可排行的会话</div>'}
                 </section>
                 ${selected ? `<section class="codex-usage-hud-overview-rank-detail" data-session-ranking-detail="true">${backgroundUsageSessionRankingDetailHtml(selected, mode)}</section>` : ""}
-              </div>`}
-          </div>
-        </div>`;
+              </div>`;
+        return usageOverviewPanel("sessions", provider ? null : scoped.background, providers, content, loading && !unavailable);
       }
 
       function backgroundUsagePanelHtml() {
@@ -8526,33 +8630,39 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const data = backgroundUsageState.loadedFilterKey === backgroundUsageFilterKey() ? backgroundUsageState.data : null;
         const summary = data?.summary || {};
         const events = data?.events || [];
-        const featureLabel = data?.filters?.features?.find((item) => item.key === feature)?.label || events[0]?.featureLabel;
+        const featureLabel = feature
+          ? data?.filters?.features?.find((item) => item.key === feature)?.label || events[0]?.featureLabel
+          : "";
         const error = backgroundUsageState.error || (!backgroundUsageBridgeUrl() ? "后台用量当前不可用。" : "");
         const busy = !error && (!data || backgroundUsageState.loading);
         const coverage = { pricedEventCount: summary.pricedRequestCount, totalEventCount: summary.requestCount };
         const selected = events.find((event) => event.eventId === backgroundUsageState.selectedEventId);
-        const rows = grouped
+        const showDetail = backgroundUsageState.view === "ranking" || error || busy;
+        const rows = !showDetail ? "" : grouped
           ? (data?.featureGroups || []).map((group) => backgroundUsageGroupHtml(group)
             + (selected?.featureKey === group.featureKey ? backgroundUsageEventHtml(selected) : "")).join("")
           : events.map(backgroundUsageEventHtml).join("");
         const omitted = !grouped && events.length < Number(summary.eventCount);
         const activeCount = pending ? "sourcePendingEventCount" : "backgroundEventCount";
         const sourceCounts = data && !feature ? { ...counts, [activeCount]: summary.eventCount } : counts;
-        return `<div class="codex-usage-hud-background codex-usage-hud-overview" data-background-usage-root="true"
-            data-background-usage-filter-key="${escapeHtml(backgroundUsageFilterKey())}" aria-busy="${busy}">
-          ${usageOverviewHeading(scope, backgroundUsageState.range === "all" ? null : sourceCounts,
-            usageOverviewTotal(pending ? "待确认记录估算费用" : featureLabel ? `${escapeHtml(featureLabel)}估算费用` : "已识别后台估算费用",
-              summary.estimatedCostUsd, summary.totalTokens, summary.eventCount, "条记录", coverage, !data))}
-          <section class="codex-usage-hud-overview-content codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
+        const providers = data?.providers || backgroundUsageState.data?.providers || [];
+        const range = backgroundUsageState.range === "all" ? "month" : backgroundUsageSessionRankingRange();
+        const label = pending ? "待确认记录估算费用" : featureLabel ? `${featureLabel}估算费用` : "已识别后台估算费用";
+        const total = usageOverviewTotal(label, summary.estimatedCostUsd, summary.totalTokens,
+          summary.eventCount, "条记录", coverage, { feature });
+        const detail = `<section class="codex-usage-hud-overview-list" aria-label="${pending ? "待确认记录" : "后台用量记录"}">
             ${feature ? '<button type="button" class="codex-usage-hud-settings-link" data-action="background-usage-feature" data-usage-feature="">‹ 全部功能</button>' : ""}
             ${error ? `<div class="codex-usage-hud-background-error" role="alert">${escapeHtml(error)}</div>` : ""}
-            ${rows ? `<div class="codex-usage-hud-overview-list-label">
+            ${rows ? `<div class="codex-usage-hud-overview-list-group"><div class="codex-usage-hud-overview-list-label">
               <span>${grouped ? "后台功能" : "记录时间"}</span><span>${grouped ? "记录数" : "请求数"}</span>
               <span>Tokens</span><span>估算费用</span><span aria-hidden="true"></span>
-            </div>${rows}` : !error ? `<div class="codex-usage-hud-background-empty" role="status">${busy ? "正在读取后台用量…" : "当前范围没有记录。"}</div>` : ""}
+            </div>${rows}</div>` : !error ? `<div class="codex-usage-hud-overview-empty" data-empty="detail" role="status">${busy ? "正在读取后台用量…" : "本期暂无记录"}</div>` : ""}
             ${omitted ? `<p class="codex-usage-hud-overview-detail-note">显示最近 ${events.length} 条，共 ${summary.eventCount} 条</p>` : ""}
-          </section>
-        </div>`;
+          </section>`;
+        const content = showDetail ? detail : usageOverviewBody(total, data, range, providers);
+        return usageOverviewPanel(scope,
+          backgroundUsageState.range === "all" || backgroundUsageState.provider ? null : sourceCounts,
+          providers, content, busy);
       }
 
       function backgroundUsageFilterKey() {
@@ -8561,6 +8671,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           backgroundUsageState.scope,
           backgroundUsageState.feature,
           backgroundUsageState.model,
+          backgroundUsageState.provider,
         ]);
       }
 
@@ -8572,7 +8683,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
         const content = panel.querySelector(".codex-usage-hud-overview-content");
         const ranking = panel.querySelector("[data-overview-rank-mode]");
-        if (filterKey && content) backgroundUsageBodyScrollTops.set(filterKey, content.scrollTop);
+        if (filterKey && content) backgroundUsageBodyScrollTops.set(filterKey + content.getAttribute("aria-labelledby"), content.scrollTop);
         if (ranking) backgroundUsageRankScrollTops.set(filterKey + ranking.dataset.overviewRankMode, ranking.scrollTop);
       }
 
@@ -8584,7 +8695,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const filterKey = String(panel.dataset.backgroundUsageFilterKey || "");
         const content = panel.querySelector(".codex-usage-hud-overview-content");
         const ranking = panel.querySelector("[data-overview-rank-mode]");
-        if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey) || 0;
+        if (content) content.scrollTop = backgroundUsageBodyScrollTops.get(filterKey + content.getAttribute("aria-labelledby")) || 0;
         if (ranking) ranking.scrollTop = backgroundUsageRankScrollTops.get(filterKey + ranking.dataset.overviewRankMode) || 0;
         if (backgroundUsageJumpEventId !== backgroundUsageState.selectedEventId) backgroundUsageJumpEventId = "";
         if (backgroundUsageJumpEventId) {
@@ -8664,7 +8775,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (!modal || modal.hidden || settingsActiveTab !== "backgroundUsage") return;
         const body = modal.querySelector(".codex-usage-hud-settings-body");
         if (!body) return;
-        const focusSelector = "[data-action], [data-overview-rank-mode], .codex-usage-hud-overview-day";
+        const focusSelector = "[data-action], [data-overview-rank-mode], [data-usage-provider-select], .codex-usage-hud-overview-day";
         const focused = document.activeElement?.closest?.(focusSelector);
         const focusKey = (node) => JSON.stringify([node.dataset, node.getAttribute("aria-label")]);
         const key = focused && body.contains(focused) ? focusKey(focused) : "";
@@ -8672,8 +8783,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         body.innerHTML = backgroundUsagePanelHtml();
         restoreBackgroundUsageScrollPositions();
         if (key) {
-          Array.from(body.querySelectorAll(focusSelector))
-            .find((node) => focusKey(node) === key)?.focus({ preventScroll: true });
+          const replacement = Array.from(body.querySelectorAll(focusSelector)).find((node) => focusKey(node) === key);
+          (replacement || (focused?.dataset.action === "background-usage-provider"
+            ? body.querySelector("[data-usage-provider-select]") : null))?.focus({ preventScroll: true });
         }
       }
 
@@ -8976,6 +9088,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
               scope: backgroundUsageState.scope || "background",
               feature: backgroundUsageState.feature,
               model: backgroundUsageState.model,
+              provider: backgroundUsageState.provider,
               eventId: requestedEventId,
             },
           },
@@ -8995,6 +9108,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         url.searchParams.set("scope", backgroundUsageState.scope || "background");
         if (backgroundUsageState.feature) url.searchParams.set("feature", backgroundUsageState.feature);
         if (backgroundUsageState.model) url.searchParams.set("model", backgroundUsageState.model);
+        if (backgroundUsageState.provider) url.searchParams.set("provider", backgroundUsageState.provider);
         if (requestedEventId) url.searchParams.set("eventId", requestedEventId);
         try {
           const response = await fetchBackgroundUsageWithTimeout(url.toString());
@@ -9116,6 +9230,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             backgroundUsageState.feature = "";
             backgroundUsageState.model = "";
             backgroundUsageState.selectedSessionId = "";
+            backgroundUsageState.view = "ranking";
+            backgroundUsageState.provider = "";
             const eventId = String(response.eventId || openEventId || response?.payload?.selectedEventId || "");
             const preview = backgroundUsageSelectedDetail(response.payload, eventId);
             const opened = preview || response?.payload?.events?.find((record) => record.eventId === eventId);
@@ -9165,6 +9281,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           backgroundUsageState.scope = "background";
           backgroundUsageState.model = "";
           backgroundUsageState.selectedSessionId = "";
+          backgroundUsageState.view = "ranking";
+          backgroundUsageState.provider = "";
           backgroundUsageState.selectedEventId = openEventId;
           backgroundUsageJumpEventId = openEventId;
           backgroundUsageState.data = null;
@@ -9266,6 +9384,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       backgroundUsageSessionRankingDetailHtml,
       backgroundUsageSessionRankingPanelHtml,
       backgroundUsagePanelHtml,
+      selectBackgroundUsageProvider,
       backgroundUsageFilterKey,
       captureBackgroundUsageScrollPositions,
       restoreBackgroundUsageScrollPositions,
@@ -22219,15 +22338,61 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             gap: 10px;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+            --usage-blue: #80baff;
+            --usage-secondary: color-mix(in srgb, var(--codex-usage-hud-text) 67%, var(--codex-usage-hud-surface));
+            --usage-surface: color-mix(in srgb, var(--codex-usage-hud-header-surface) 59%, var(--codex-usage-hud-surface));
+            --usage-line: color-mix(in srgb, var(--codex-usage-hud-text) 13%, transparent);
+            --usage-control: color-mix(in srgb, var(--codex-usage-hud-text) 8%, transparent);
+            --usage-selected: color-mix(in srgb, var(--usage-blue) 18%, transparent);
             box-sizing: border-box;
-            width: min(730px, calc(100vw - 48px));
+            width: min(752px, calc(100vw - 48px));
             height: min(480px, calc(100dvh - 48px));
+            border-radius: 18px;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+          }
+          #${rootId}[data-theme-variant="light"] .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+            --usage-blue: #005fc3;
           }
           #${rootId} [data-active-tab="backgroundUsage"] > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
             padding-block: 5px;
+            background: var(--usage-surface);
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-head {
+            padding-inline: 16px 12px;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close {
+            border-radius: 50%;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
+            font-weight: 500;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close:hover { background: var(--usage-selected); }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-action {
+            border-radius: 8px;
+            padding-inline: 12px;
+            font-size: 12px;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-action[data-primary="true"] {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-status {
+            color: var(--usage-secondary);
           }
           #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs {
             padding-block: 4px;
+            border-color: var(--usage-line);
+            overflow-x: auto;
+            scrollbar-width: none;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button {
+            flex: none;
+            white-space: nowrap;
+          }
+          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button[data-active="true"] {
+            background: var(--usage-selected);
+            border-radius: 7px;
+            color: var(--usage-blue);
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] .codex-usage-hud-settings-body {
             overflow: hidden;
@@ -22246,11 +22411,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             grid-template-rows: auto minmax(0, 1fr);
           }
           #${rootId} .codex-usage-hud-overview-heading {
-            padding: 10px 16px 5px;
+            padding: 12px 16px 9px;
           }
           #${rootId} .codex-usage-hud-overview-heading > div:first-child,
-          #${rootId} .codex-usage-hud-overview-section-head,
-          #${rootId} .codex-usage-hud-overview-total {
+          #${rootId} .codex-usage-hud-overview-navigation,
+          #${rootId} .codex-usage-hud-overview-filters,
+          #${rootId} .codex-usage-hud-overview-section-head {
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -22258,56 +22424,159 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             gap: 8px 12px;
           }
           #${rootId} .codex-usage-hud-overview :is(h2, h3) { margin: 0; }
-          #${rootId} .codex-usage-hud-overview h2 { font-size: 17px; }
+          #${rootId} .codex-usage-hud-overview h2 {
+            font-size: 27px;
+            line-height: 1.2;
+            letter-spacing: -.05em;
+            font-weight: 700;
+          }
           #${rootId} .codex-usage-hud-overview-section-head h3 { font-size: 13px; }
+          #${rootId} .codex-usage-hud-overview-navigation {
+            margin-top: 8px;
+            border-bottom: 1px solid var(--usage-line);
+            align-items: end;
+            gap: 5px 8px;
+          }
+          #${rootId} .codex-usage-hud-overview-tabs { display: flex; gap: 8px; }
+          #${rootId} .codex-usage-hud-overview-tabs button {
+            min-height: 33px;
+            padding: 0 3px;
+            border: 0;
+            border-bottom: 2px solid transparent;
+            background: transparent;
+            color: var(--usage-secondary);
+            font: inherit;
+            font-weight: 650;
+            white-space: nowrap;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-overview-tabs button[aria-selected="true"] {
+            color: var(--usage-blue);
+            border-color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-overview-filters { gap: 6px; justify-content: flex-start; }
+          #${rootId} .codex-usage-hud-overview-provider-filter { position: relative; display: inline-flex; max-width: 100%; }
+          #${rootId} .codex-usage-hud-overview-provider-filter::after {
+            content: "";
+            position: absolute;
+            inset-inline-end: 11px;
+            top: 11px;
+            width: 5px;
+            height: 5px;
+            border: solid var(--usage-blue);
+            border-width: 0 1.5px 1.5px 0;
+            transform: rotate(45deg);
+            pointer-events: none;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-select {
+            appearance: none;
+            width: 126px;
+            max-width: 100%;
+            min-height: 31px;
+            padding: 3px 25px 3px 10px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            cursor: pointer;
+            text-overflow: ellipsis;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-filter[data-filtered="true"] select { background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-overview-provider-select option { background: var(--codex-usage-hud-header-surface); }
           #${rootId} .codex-usage-hud-overview-controls {
             display: flex;
             flex-wrap: wrap;
-            gap: 4px;
+            gap: 2px;
+          }
+          #${rootId} .codex-usage-hud-overview-segments {
+            padding: 2px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-overview-controls button {
-            min-height: 23px;
-            padding: 2px 7px;
-            border: 1px solid var(--codex-usage-hud-divider);
-            border-radius: 5px;
+            min-height: 24px;
+            padding: 2px 6px;
+            border: 0;
+            border-radius: 6px;
             background: transparent;
-            color: var(--codex-usage-hud-text);
-            font-size: 12px;
+            color: var(--usage-secondary);
+            font: inherit;
+            font-size: 11px;
             cursor: pointer;
           }
           #${rootId} .codex-usage-hud-overview-controls button:hover {
-            background: var(--codex-usage-hud-header-surface);
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-overview-controls button[aria-pressed="true"] {
-            color: var(--codex-usage-hud-success);
-            border-color: currentColor;
+            background: var(--usage-selected);
+            color: var(--codex-usage-hud-text);
+            font-weight: 650;
+          }
+          #${rootId} .codex-usage-hud-overview-segments button[aria-pressed="true"] {
+            background: var(--usage-surface);
+            box-shadow: 0 1px 3px color-mix(in srgb, #000 20%, transparent);
+          }
+          #${rootId} .codex-usage-hud-overview-sources {
+            gap: 3px;
+            margin-bottom: 3px;
+          }
+          #${rootId} .codex-usage-hud-overview-sources button { padding-inline: 7px; }
+          #${rootId} .codex-usage-hud-overview-sources small {
+            margin-inline-start: 3px;
+            color: var(--usage-secondary);
+            font-variant-numeric: tabular-nums;
+          }
+          #${rootId} .codex-usage-hud-overview :is(button, select):focus-visible {
+            outline: 2px solid var(--usage-blue);
+            outline-offset: -2px;
           }
           #${rootId} .codex-usage-hud-overview-total {
-            justify-content: flex-start;
-            align-items: baseline;
-            gap: 3px 12px;
-            padding: 6px 0 8px;
-            margin-bottom: 6px;
-            border-bottom: 1px solid var(--codex-usage-hud-divider);
-            color: var(--codex-usage-hud-muted);
+            margin-bottom: 10px;
+            color: var(--usage-secondary);
             font-size: 12px;
           }
-          #${rootId} .codex-usage-hud-overview-estimate {
+          #${rootId} .codex-usage-hud-overview-estimate > div {
             display: flex;
-            align-items: baseline;
-            gap: 6px;
+            justify-content: space-between;
+            align-items: center;
+            font-weight: 650;
+            color: var(--codex-usage-hud-text);
+          }
+          #${rootId} .codex-usage-hud-overview-estimate small { color: var(--usage-secondary); font-weight: 600; letter-spacing: .06em; }
+          #${rootId} .codex-usage-hud-overview :is(.codex-usage-hud-settings-link, .codex-usage-hud-overview-estimate button) {
+            color: var(--usage-blue);
+            font: inherit;
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-overview-total strong {
+            display: block;
+            margin: 2px 0 4px;
             color: var(--codex-usage-hud-text);
-            font: 650 25px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            font-size: clamp(28px, 6vw, 42px);
+            line-height: 1.14;
+            letter-spacing: -.045em;
+            font-weight: 690;
+            font-variant-numeric: lining-nums tabular-nums;
+          }
+          #${rootId} .codex-usage-hud-overview-estimate strong > span { margin-inline-end: 3px; font-size: .66em; vertical-align: .13em; font-weight: 600; }
+          #${rootId} .codex-usage-hud-overview-estimate strong[data-unpriced="true"] { font-size: 24px; min-height: 45px; align-content: center; color: var(--usage-secondary); }
+          #${rootId} .codex-usage-hud-overview-meta {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 5px 10px;
+            min-height: 19px;
+            font-variant-numeric: tabular-nums;
           }
           #${rootId} .codex-usage-hud-overview-total b { color: var(--codex-usage-hud-text); }
           #${rootId} .codex-usage-hud-overview-coverage {
             display: inline-block;
-            margin-left: 5px;
-            padding: 1px 5px;
-            border-radius: 4px;
-            background: var(--codex-usage-hud-header-surface);
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: var(--usage-control);
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-overview-coverage[data-partial="true"] {
             color: var(--codex-usage-hud-warning);
@@ -22315,8 +22584,102 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-overview-content {
             min-height: 0;
             overflow: auto;
+            scrollbar-gutter: stable;
             scrollbar-width: thin;
-            scrollbar-color: var(--codex-usage-hud-divider) var(--codex-usage-hud-surface);
+            scrollbar-color: var(--usage-line) transparent;
+          }
+          #${rootId} .codex-usage-hud-overview-board {
+            display: grid;
+            grid-template-columns: minmax(0, 1.55fr) minmax(208px, 1fr);
+            margin: 0 11px 10px 16px;
+            border: 1px solid var(--usage-line);
+            border-radius: 14px;
+            background: var(--usage-surface);
+          }
+          #${rootId} .codex-usage-hud-overview-summary,
+          #${rootId} .codex-usage-hud-overview-providers { min-width: 0; padding: 12px 14px 10px; }
+          #${rootId} .codex-usage-hud-overview-providers { border-left: 1px solid var(--usage-line); }
+          #${rootId} .codex-usage-hud-overview-providers p {
+            margin: 0 0 5px;
+            color: var(--usage-secondary);
+            font-size: 11px;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-list {
+            max-height: 152px;
+            overflow: auto;
+            scrollbar-width: thin;
+            scrollbar-color: var(--usage-line) transparent;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-row {
+            display: grid;
+            grid-template-columns: 26px minmax(0, 1fr) 6px;
+            align-items: center;
+            gap: 7px;
+            width: 100%;
+            min-height: 38px;
+            padding: 4px;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            text-align: left;
+            font: inherit;
+            color: var(--codex-usage-hud-text);
+            background: transparent;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-row:is(:hover, [aria-pressed="true"]) {
+            background: var(--usage-selected);
+            border-color: var(--usage-line);
+          }
+          #${rootId} .codex-usage-hud-overview-provider-icon {
+            display: grid;
+            place-items: center;
+            height: 26px;
+            border-radius: 7px;
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+            font-weight: 700;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-line {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            gap: 5px;
+            font-size: 12px;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-line strong { font-weight: 620; font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-overview-provider-line strong[data-unpriced="true"] { color: var(--usage-secondary); }
+          #${rootId} .codex-usage-hud-overview-provider-line > span,
+          #${rootId} .codex-usage-hud-overview-rank-provider {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-share,
+          #${rootId} .codex-usage-hud-overview-provider-share i {
+            display: block;
+            height: 3px;
+            border-radius: 3px;
+          }
+          #${rootId} .codex-usage-hud-overview-provider-share { margin-top: 5px; background: var(--usage-line); }
+          #${rootId} .codex-usage-hud-overview-provider-share i { background: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-overview-empty {
+            display: grid;
+            place-items: center;
+            min-height: 92px;
+            padding: 8px;
+            color: var(--usage-secondary);
+            text-align: center;
+            font-size: 12px;
+          }
+          #${rootId} .codex-usage-hud-overview-empty[data-empty="trend"] {
+            box-sizing: border-box;
+            min-height: 77px;
+            margin-bottom: 14px;
+            border-block: 1px solid var(--usage-line);
+          }
+          #${rootId} .codex-usage-hud-overview-empty[data-empty="detail"] {
+            border: 1px solid var(--usage-line);
+            border-radius: 12px;
+            background: var(--usage-surface);
           }
           #${rootId} .codex-usage-hud-overview-session {
             display: grid;
@@ -22328,57 +22691,70 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-overview-section-head small,
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-detail-note {
-            color: var(--codex-usage-hud-muted);
+            color: var(--usage-secondary);
             font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-overview-trend {
-            display: grid;
-            grid-template-columns: 86px minmax(0, 1fr);
-            align-items: center;
-            gap: 8px;
-            border-top: 1px solid var(--codex-usage-hud-divider);
-            padding-top: 6px;
-          }
-          #${rootId} .codex-usage-hud-overview-trend .codex-usage-hud-overview-section-head { display: block; }
           #${rootId} .codex-usage-hud-overview-chart {
             min-width: 0;
             margin: 0 0 14px;
-            font: 10px/1.15 Consolas, "Cascadia Mono", ui-monospace, monospace;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            column-gap: 8px;
+            font-size: 10px;
+            line-height: 1.15;
+            font-variant-numeric: tabular-nums;
+          }
+          #${rootId} .codex-usage-hud-overview-chart-axis {
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            color: var(--usage-secondary);
+            text-align: right;
           }
           #${rootId} .codex-usage-hud-overview-bars {
             display: grid;
             grid-auto-flow: column;
             grid-auto-columns: minmax(0, 1fr);
             grid-template-rows: minmax(0, 1fr);
-            height: 38px;
+            box-sizing: border-box;
+            height: 77px;
             gap: 2px;
-            border-block: 1px solid var(--codex-usage-hud-divider);
-            background: repeating-linear-gradient(to top, transparent 0, transparent calc(33.333% - 1px), var(--codex-usage-hud-divider) calc(33.333% - 1px), var(--codex-usage-hud-divider) 33.333%);
+            border-block: 1px solid var(--usage-line);
+            background: repeating-linear-gradient(to top, transparent 0, transparent calc(33.333% - 1px), var(--usage-line) calc(33.333% - 1px), var(--usage-line) 33.333%);
           }
-          #${rootId} .codex-usage-hud-overview-day {
+          #${rootId} .codex-usage-hud-overview-bars .codex-usage-hud-overview-day {
             position: relative;
             display: grid;
             align-items: end;
+            grid-template-rows: minmax(0, 1fr);
             justify-items: center;
             min-width: 0;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            font: inherit;
+            cursor: pointer;
           }
           #${rootId} .codex-usage-hud-overview-day > span:first-child {
-            width: min(75%, 32px);
+            width: min(58%, 35px);
             height: var(--bar-height);
-            background: var(--codex-usage-hud-success);
-            border-radius: 3px 3px 0 0;
-            opacity: .78;
+            background: var(--usage-blue);
+            border-radius: 4px 4px 0 0;
+            opacity: .56;
           }
+          #${rootId} .codex-usage-hud-overview-bars[data-dense="true"] .codex-usage-hud-overview-day > span:first-child { width: 85%; border-radius: 2px 2px 0 0; }
+          #${rootId} .codex-usage-hud-overview-day:is([data-latest="true"], :hover, :focus) > span:first-child { opacity: 1; }
           #${rootId} .codex-usage-hud-overview-day[data-partial="true"] > span:first-child { opacity: .5; }
           #${rootId} .codex-usage-hud-overview-day > small {
             position: absolute;
             top: 100%;
             margin-top: 6px;
-            color: var(--codex-usage-hud-muted);
+            color: var(--usage-secondary);
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-overview-day:first-child > small { left: 0; }
-          #${rootId} .codex-usage-hud-overview-day:last-child > small { right: 0; }
+          #${rootId} .codex-usage-hud-overview-bars[data-dense="true"] .codex-usage-hud-overview-day:first-child > small { left: 0; }
+          #${rootId} .codex-usage-hud-overview-bars[data-dense="true"] .codex-usage-hud-overview-day:last-child > small { right: 0; }
+          #${rootId} .codex-usage-hud-overview-day[data-latest="true"] > small { color: var(--usage-blue); font-weight: 650; }
           #${rootId} .codex-usage-hud-overview-chart-tip {
             display: none;
             position: absolute;
@@ -22387,39 +22763,51 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             padding: 5px;
             width: max-content;
             max-width: 135px;
-            border-radius: 4px;
-            background: var(--codex-usage-hud-header-surface);
+            border: 1px solid var(--usage-line);
+            border-radius: 7px;
+            background: var(--usage-surface);
             color: var(--codex-usage-hud-text);
             text-align: center;
           }
-          #${rootId} .codex-usage-hud-overview-day:nth-child(-n+4) .codex-usage-hud-overview-chart-tip { left: 0; }
-          #${rootId} .codex-usage-hud-overview-day:nth-last-child(-n+4) .codex-usage-hud-overview-chart-tip { right: 0; left: auto; }
-          #${rootId} .codex-usage-hud-overview-day:is(:hover, :focus-visible) .codex-usage-hud-overview-chart-tip { display: block; }
+          #${rootId} .codex-usage-hud-overview-day:only-child .codex-usage-hud-overview-chart-tip { bottom: 7px; }
+          #${rootId} .codex-usage-hud-overview-day:not(:only-child):nth-child(-n+4) .codex-usage-hud-overview-chart-tip { left: 0; }
+          #${rootId} .codex-usage-hud-overview-day:not(:only-child):nth-last-child(-n+3) .codex-usage-hud-overview-chart-tip { right: 0; left: auto; }
+          #${rootId} .codex-usage-hud-overview-day:is(:hover, :focus) .codex-usage-hud-overview-chart-tip { display: block; }
           #${rootId} .codex-usage-hud-overview-rank-label,
           #${rootId} .codex-usage-hud-overview-rank-row {
             display: grid;
-            grid-template-columns: 26px minmax(0, 1fr) auto;
+            grid-template-columns: 26px minmax(0, 1fr) minmax(46px, 22%) minmax(52px, 15%) 8px;
             align-items: center;
             gap: 8px;
             width: 100%;
-            padding: 2px 5px 2px 0;
+            padding: 3px 10px;
             text-align: left;
             border: 0;
-            border-bottom: 1px solid var(--codex-usage-hud-divider);
+            border-bottom: 1px solid var(--usage-line);
             background: transparent;
           }
-          #${rootId} .codex-usage-hud-overview-rank-label { scrollbar-gutter: stable; overflow: hidden; }
+          #${rootId} .codex-usage-hud-overview-rank-label {
+            scrollbar-gutter: stable;
+            overflow: hidden;
+          }
+          #${rootId} .codex-usage-hud-overview-list-group {
+            margin-top: 6px;
+            overflow: hidden;
+            border: 1px solid var(--usage-line);
+            border-radius: 12px;
+            background: var(--usage-surface);
+          }
           #${rootId} .codex-usage-hud-overview-rank-scroll {
-            max-height: 120px;
+            max-height: 170px;
             overflow: auto;
             scrollbar-gutter: stable;
             scrollbar-width: thin;
-            scrollbar-color: var(--codex-usage-hud-muted) var(--codex-usage-hud-surface);
+            scrollbar-color: var(--usage-line) transparent;
             overscroll-behavior: contain;
           }
           #${rootId} .codex-usage-hud-overview-rank-row {
             box-sizing: border-box;
-            height: 24px;
+            height: 34px;
             color: var(--codex-usage-hud-text);
             cursor: pointer;
           }
@@ -22427,18 +22815,19 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             font-size: 10px;
             color: var(--codex-usage-hud-muted);
           }
-          #${rootId} .codex-usage-hud-overview-rank-row[aria-pressed="true"] { color: var(--codex-usage-hud-success); }
-          #${rootId} .codex-usage-hud-overview-rank-row:hover { background: var(--codex-usage-hud-header-surface); }
+          #${rootId} .codex-usage-hud-overview-rank-row[aria-pressed="true"] { color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-overview-rank-row:hover { background: var(--usage-control); }
           #${rootId} .codex-usage-hud-overview-rank-title {
-            max-width: 50%;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-overview-rank-row strong { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; }
+          #${rootId} .codex-usage-hud-overview-rank-row strong { font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-overview-rank-provider { color: var(--usage-secondary); font-size: 11px; }
+          #${rootId} :is(.codex-usage-hud-overview-rank-label, .codex-usage-hud-overview-rank-row) > :nth-child(4) { text-align: right; }
           #${rootId} .codex-usage-hud-overview-rank-detail { padding-top: 10px; }
           #${rootId} .codex-usage-hud-overview-list {
-            padding: 10px 20px 20px;
+            padding: 0 16px 12px;
           }
           #${rootId} .codex-usage-hud-overview-list-label,
           #${rootId} .codex-usage-hud-overview-list-row {
@@ -22447,33 +22836,38 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             align-items: center;
             gap: 8px;
             width: 100%;
-            padding: 7px 0;
+            padding: 7px 11px;
             text-align: right;
             border: 0;
-            border-bottom: 1px solid var(--codex-usage-hud-divider);
+            border-bottom: 1px solid var(--usage-line);
             background: transparent;
           }
-          #${rootId} .codex-usage-hud-overview-list-label {
-            color: var(--codex-usage-hud-muted);
+          #${rootId} :is(.codex-usage-hud-overview-list-label, .codex-usage-hud-overview-rank-label) {
+            min-height: 29px;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
             font-size: 11px;
           }
           #${rootId} .codex-usage-hud-overview-list-row {
             color: var(--codex-usage-hud-text);
             cursor: pointer;
-            min-height: 46px;
-            font: 12px Consolas, "Cascadia Mono", ui-monospace, monospace;
+            min-height: 44px;
+            font: inherit;
+            font-variant-numeric: tabular-nums;
           }
           #${rootId} .codex-usage-hud-overview-list-row:hover,
           #${rootId} .codex-usage-hud-overview-list-row[aria-expanded="true"] {
-            background: var(--codex-usage-hud-header-surface);
+            background: var(--usage-control);
           }
+          #${rootId} :is(.codex-usage-hud-overview-rank-row, .codex-usage-hud-overview-list-row):last-child { border-bottom: 0; }
           #${rootId} .codex-usage-hud-overview-list-label > :first-child,
           #${rootId} .codex-usage-hud-overview-row-title {
             text-align: left;
           }
           #${rootId} .codex-usage-hud-overview-row-title {
             min-width: 0;
-            font: 13px/1.4 "Microsoft YaHei UI", system-ui, sans-serif;
+            font-size: 13px;
+            line-height: 1.4;
             overflow-wrap: anywhere;
           }
           #${rootId} .codex-usage-hud-overview-list-row small {
@@ -22481,17 +22875,22 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            color: var(--codex-usage-hud-muted);
-            font-size: 10px;
+            color: var(--usage-secondary);
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-overview-list-row > span:not(:first-child) { overflow-wrap: anywhere; }
           #${rootId} .codex-usage-hud-overview-unread { color: var(--codex-usage-hud-warning); }
           #${rootId} .codex-usage-hud-overview-chevron {
-            text-align: center;
-            color: var(--codex-usage-hud-muted);
+            box-sizing: border-box;
+            justify-self: center;
+            width: 5px;
+            height: 5px;
+            border: solid var(--usage-secondary);
+            border-width: 0 1px 1px 0;
+            transform: rotate(-45deg);
             transition: transform .12s ease;
           }
-          #${rootId} .codex-usage-hud-overview-list-row[aria-expanded="true"] .codex-usage-hud-overview-chevron { transform: rotate(90deg); }
+          #${rootId} :is(.codex-usage-hud-overview-list-row[aria-expanded="true"], .codex-usage-hud-overview-rank-row[aria-pressed="true"]) .codex-usage-hud-overview-chevron { transform: rotate(45deg); }
           #${rootId} .codex-usage-hud-overview-inline-detail {
             padding: 10px 12px;
             border-bottom: 1px solid var(--codex-usage-hud-divider);
@@ -22504,9 +22903,20 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-overview-heading,
             #${rootId} .codex-usage-hud-overview-session,
             #${rootId} .codex-usage-hud-overview-list { padding-inline: 10px; }
-            #${rootId} .codex-usage-hud-overview-trend { grid-template-columns: 65px minmax(0, 1fr); }
             #${rootId} .codex-usage-hud-overview-list-row,
             #${rootId} .codex-usage-hud-overview-list-label { column-gap: 4px; }
+          }
+          @media (max-width: 525px) {
+            #${rootId} .codex-usage-hud-overview-board { grid-template-columns: minmax(0, 1fr); margin-inline: 10px 6px; }
+            #${rootId} .codex-usage-hud-overview-providers {
+              border-left: 0;
+              border-top: 1px solid var(--usage-line);
+            }
+            #${rootId} :is(.codex-usage-hud-overview-rank-label, .codex-usage-hud-overview-rank-row) { padding-inline: 6px; gap: 4px; }
+          }
+          @media (max-width: 380px) {
+            #${rootId} .codex-usage-hud-overview-provider-select { width: 104px; }
+            #${rootId} .codex-usage-hud-overview-sources button { padding-inline: 4px; }
           }
           #${rootId} .codex-usage-hud-background-metrics {
             display: grid;
@@ -27640,7 +28050,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             }
             #${rootId} .codex-usage-hud-insights-ranking:last-child { border-bottom: 0; }
             #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
-              width: min(730px, calc(100vw - 24px));
+              width: min(752px, calc(100vw - 24px));
               height: min(480px, calc(100dvh - 24px));
             }
             #${rootId} .codex-usage-hud-background {
@@ -33261,6 +33671,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       markSettingsProviderDirty();
     }, true);
     rootScope.listen(root, "change", (event) => {
+      if (event.target?.matches?.("[data-usage-provider-select]")) {
+        backgroundUsageDomain.selectBackgroundUsageProvider(event.target.value);
+        return;
+      }
       const codexCliField = event.target?.closest?.("[data-codex-cli-field]");
       if (codexCliField && root.contains(codexCliField)) {
         codexCliFieldChange(String(codexCliField.dataset.codexCliField || ""));
@@ -33402,6 +33816,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       if (sessionRankingRow && root.contains(sessionRankingRow) && (event.key === "Enter" || event.key === " ")) {
         event.preventDefault();
         sessionRankingRow.click();
+        return;
+      }
+      const usageTab = event.target?.closest?.('[data-action="background-usage-view"]');
+      if (usageTab && root.contains(usageTab) && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        const next = event.key === "Home" ? "overview" : event.key === "End" ? "ranking"
+          : usageTab.dataset.usageView === "overview" ? "ranking" : "overview";
+        event.preventDefault();
+        event.stopPropagation();
+        root.querySelector(`[data-usage-view="${next}"]`)?.click();
+        root.querySelector(`[data-usage-view="${next}"]`)?.focus({ preventScroll: true });
         return;
       }
       const tab = event.target?.closest?.('[data-provider-tab="true"]');
@@ -33808,6 +34232,22 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         renderSettingsModal("storage");
         return;
       }
+      if (action.dataset.action === "background-usage-view") {
+        event.preventDefault();
+        event.stopPropagation();
+        const view = action.dataset.usageView === "ranking" ? "ranking" : "overview";
+        if (view !== backgroundUsageState.view) {
+          backgroundUsageState.view = view;
+          syncBackgroundUsagePanel();
+        }
+        return;
+      }
+      if (action.dataset.action === "background-usage-provider") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.selectBackgroundUsageProvider(action.dataset.usageProvider || "");
+        return;
+      }
       if (action.dataset.action === "background-usage-scope") {
         event.preventDefault();
         event.stopPropagation();
@@ -33852,6 +34292,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         backgroundUsageState.selectedEventId = "";
         backgroundUsageState.selectedSessionId = "";
         backgroundUsageState.detail = null;
+        backgroundUsageState.error = "";
         syncBackgroundUsagePanel();
         void loadBackgroundUsage();
         return;

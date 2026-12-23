@@ -893,9 +893,13 @@ class BackgroundUsageStore:
 
     def revision(self) -> int:
         with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT value FROM metadata WHERE key='revision'"
-            ).fetchone()
+            return self._read_revision(connection)
+
+    @staticmethod
+    def _read_revision(connection: sqlite3.Connection) -> int:
+        row = connection.execute(
+            "SELECT value FROM metadata WHERE key='revision'"
+        ).fetchone()
         try:
             return int(row[0]) if row is not None else 0
         except (TypeError, ValueError):
@@ -1292,6 +1296,7 @@ class BackgroundUsageStore:
         model: str = "",
         event_id: str = "",
         scope: str = "",
+        provider: str = "",
         now: datetime | None = None,
         limit: int = 200,
         exclude_session_family: bool = False,
@@ -1300,6 +1305,7 @@ class BackgroundUsageStore:
         today_start = _today_start_timestamp(now)
         feature_key = str(feature or "").strip()
         model_name = str(model or "").strip()
+        provider_key = str(provider or "").strip().lower()
         requested_event_id = valid_background_event_id(event_id)
         clauses = ["e.classification_state IN ('background', 'source_pending')", "r.occurred_at>=?"]
         params: list[object] = [range_start]
@@ -1315,16 +1321,32 @@ class BackgroundUsageStore:
             clauses.append("r.model=?")
             params.append(model_name)
         where_sql = " AND ".join(clauses)
-        filtered = f"""
-            WITH scoped AS (
+        # A proxy observation records the provider per request. Older records
+        # use the provider stored on their event.
+        provider_sql = "COALESCE(NULLIF(LOWER(TRIM(o.provider)), ''), NULLIF(LOWER(TRIM(e.provider)), ''), 'unknown')"
+        with_providers = bool(scope or provider_key)
+        if with_providers:
+            provider_join = "LEFT JOIN background_request_observations o ON o.request_id=r.request_id"
+        else:
+            provider_join = ""
+            provider_sql = "NULL"
+        base = f"""
+            WITH matching AS (
                 SELECT e.event_id, e.classification_state, e.feature_key, r.occurred_at, r.model,
-                       r.total_tokens, r.estimated_cost_usd
+                       r.total_tokens, r.estimated_cost_usd, {provider_sql} AS provider_key
                 FROM background_requests r
                 JOIN background_events e ON e.event_id=r.event_id
+                {provider_join}
                 WHERE {where_sql}
             )
         """
+        provider_filter = " WHERE provider_key=?" if provider_key else ""
+        filtered = base + f", scoped AS (SELECT * FROM matching{provider_filter})"
+        filtered_params = (*params, provider_key) if provider_key else tuple(params)
         with closing(self._connect()) as connection:
+            # Keep the list, totals, distribution and chart on the same
+            # snapshot when the background scanner writes concurrently.
+            connection.execute("BEGIN")
             rows = connection.execute(
                 filtered + """
                 SELECT e.*, s.models, s.first_at, s.last_at, s.requests,
@@ -1339,7 +1361,7 @@ class BackgroundUsageStore:
                 ORDER BY (e.event_id=?) DESC, s.last_at DESC, e.event_id
                 LIMIT ?
                 """,
-                (*params, requested_event_id, max(0, min(int(limit), 500))),
+                (*filtered_params, requested_event_id, max(0, min(int(limit), 500))),
             ).fetchall() if limit else []
             aggregate = connection.execute(
                 filtered + """
@@ -1355,8 +1377,26 @@ class BackgroundUsageStore:
                        GROUP_CONCAT(DISTINCT NULLIF(model, '')) AS models
                 FROM scoped
                 """,
-                tuple(params),
+                filtered_params,
             ).fetchone()
+            provider_rows = connection.execute(
+                base + """
+                SELECT provider_key, SUM(estimated_cost_usd) AS cost,
+                       COUNT(estimated_cost_usd) AS priced, COUNT(*) AS requests
+                FROM matching GROUP BY provider_key
+                ORDER BY cost DESC, provider_key
+                """,
+                tuple(params),
+            ).fetchall() if with_providers else []
+            trend_rows = connection.execute(
+                filtered + """
+                SELECT date(occurred_at, 'unixepoch', 'localtime') AS day,
+                       SUM(estimated_cost_usd) AS cost, COUNT(estimated_cost_usd) AS priced,
+                       COUNT(*) AS requests
+                FROM scoped WHERE occurred_at>=? GROUP BY day ORDER BY day
+                """,
+                (*filtered_params, _range_start_timestamp("30d", now)),
+            ).fetchall() if with_providers else []
             groups = []
             if scope == "background" and not feature_key and limit:
                 groups = connection.execute(
@@ -1368,7 +1408,7 @@ class BackgroundUsageStore:
                     FROM scoped GROUP BY feature_key
                     ORDER BY cost DESC, tokens DESC, feature_key
                     """,
-                    tuple(params),
+                    filtered_params,
                 ).fetchall()
             feature_rows = connection.execute(
                 """
@@ -1388,6 +1428,7 @@ class BackgroundUsageStore:
                 ORDER BY r.model
                 """
             ).fetchall() if limit else []
+            revision = self._read_revision(connection)
         events = [
             {**self._event_summary(
                 {**dict(row), "first_seen_at": row["first_at"], "last_seen_at": row["last_at"],
@@ -1415,8 +1456,8 @@ class BackgroundUsageStore:
             )
             for row in feature_rows
         }
-        return {
-            "revision": self.revision(),
+        payload = {
+            "revision": revision,
             "range": str(range_key or "today"),
             "summary": {
                 "eventCount": event_count,
@@ -1462,6 +1503,29 @@ class BackgroundUsageStore:
                 "models": [str(row[0]) for row in model_rows],
             },
         }
+        if with_providers:
+            payload["providers"] = [
+                {
+                    "provider": row["provider_key"], "costUsd": row["cost"],
+                    "costCoverage": {"pricedEventCount": row["priced"], "totalEventCount": row["requests"]},
+                }
+                for row in provider_rows
+            ]
+            trend_by_date = {row["day"]: row for row in trend_rows}
+            today = datetime.fromtimestamp(today_start).date()
+            trend = []
+            for offset in range(29, -1, -1) if trend_rows else ():
+                date = (today - timedelta(days=offset)).isoformat()
+                daily = trend_by_date.get(date)
+                trend.append({
+                    "date": date, "costUsd": daily["cost"] if daily else None,
+                    "costCoverage": {
+                        "pricedEventCount": daily["priced"] if daily else 0,
+                        "totalEventCount": daily["requests"] if daily else 0,
+                    },
+                })
+            payload["dailyTrend"] = trend
+        return payload
 
     def detail(self, event_id: object) -> dict[str, object] | None:
         normalized = valid_background_event_id(event_id)

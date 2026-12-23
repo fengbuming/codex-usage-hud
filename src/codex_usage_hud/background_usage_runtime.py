@@ -154,6 +154,7 @@ class BackgroundUsageRuntime:
             "model": str(filters.get("model") or ""),
             "event_id": str(filters.get("event_id") or ""),
             "scope": str(filters.get("scope") or ""),
+            "provider": str(filters.get("provider") or ""),
         }
         return self.store.query(**allowed)
 

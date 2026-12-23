@@ -1630,11 +1630,21 @@ class BudgetHelperTests(unittest.TestCase):
                 day_start,
                 week_start,
                 included_providers={" CUSTOM "},
+                provider_breakdown=True,
             )
 
         self.assertEqual(len(parser.loads), load_count)
         self.assertEqual(insights["providerScope"], ["custom"])
         self.assertEqual(insights["today"]["totals"]["tokens"], 100)
+        overview = insights["overview"]
+        self.assertEqual(overview["today"]["totals"]["tokens"], 300)
+        provider = overview["byProvider"]["muyuan"]
+        self.assertEqual(provider["today"]["totals"]["tokens"], 200)
+        ranked, = provider["today"]["topSessionsByCost"]
+        self.assertEqual(ranked["provider"], "muyuan")
+        self.assertEqual(provider["dailyTrend"][-1]["costUsd"], 2.0)
+        from codex_usage_hud.runtime_commands import actionable_session_ids
+        self.assertIn(ranked["sessionId"], actionable_session_ids(insights))
         self.assertEqual(
             [row["provider"] for row in insights["today"]["providers"]],
             ["custom"],

@@ -270,6 +270,9 @@ class SettingsBridgeServer:
                 scope = str(query.get("scope", [""])[0])
                 if scope:
                     filters["scope"] = scope
+                provider = str(query.get("provider", [""])[0])
+                if provider:
+                    filters["provider"] = provider
                 try:
                     payload = background_usage_query_callback(filters)
                 except Exception as exc:

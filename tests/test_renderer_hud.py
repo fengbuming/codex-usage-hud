@@ -1624,7 +1624,11 @@ assert.equal(pending.isNew, false);
         self.assertIn('["background", "已识别后台",', script)
         self.assertIn('["source_pending", "来源待确认",', script)
         self.assertIn('data-action="background-usage-sort"', script)
-        self.assertIn('aria-label="每日会话估算费用"', script)
+        self.assertIn('aria-label="每日估算费用"', script)
+        self.assertIn('role="tablist" aria-label="查看内容"', script)
+        self.assertIn('role="tabpanel"', script)
+        self.assertIn('data-usage-provider-select="true"', script)
+        self.assertIn('height: min(480px, calc(100dvh - 48px));', script)
         self.assertNotIn('全部来源与功能', script)
         self.assertIn("function backgroundUsageSessionRankingMode", script)
         self.assertIn("function backgroundUsageSessionRankingPanelHtml", script)
@@ -1703,7 +1707,7 @@ assert.equal(pending.isNew, false);
         )
         self.assertRegex(
             script,
-            r'\.codex-usage-hud-overview-rank-scroll \{\s+max-height: 120px;\s+overflow: auto;',
+            r'\.codex-usage-hud-overview-rank-scroll \{\s+max-height: 170px;\s+overflow: auto;',
         )
 
         detail_start = script.index("async function loadBackgroundUsageDetail(eventId,")
