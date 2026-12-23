@@ -155,7 +155,7 @@ class MutationObserver {
 
 
 def test_bridge_response_clears_timeout_and_listener(tmp_path):
-    start = TEXT.index("      function codexBridgeRequest(")
+    start = TEXT.index("      function codexBridgeRequestFallback(")
     end = TEXT.index("      function openCodexProviderMigrateDialog(", start)
     script = r'''
 const assert = require('node:assert/strict');
@@ -182,7 +182,7 @@ const window = {
 
 def test_switch_only_button_saves_default_without_copy_or_navigation(tmp_path):
     lifecycle_start = TEXT.index("      function clearDefaultProviderSwitchFeedback(")
-    lifecycle_end = TEXT.index("      async function resolveCodexProviderRuntime()", lifecycle_start)
+    lifecycle_end = TEXT.index("      async function resolveCodexProviderRuntime(", lifecycle_start)
     dialog_start = TEXT.index("      function openCodexProviderMigrateDialog(")
     dialog_end = TEXT.index("      function codexSourceSessionTitle(", dialog_start)
     click_start = TEXT.index("      function switchCodexProviderOnly()")

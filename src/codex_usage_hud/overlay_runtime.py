@@ -7,7 +7,7 @@ import logging
 
 from . import overlay_commands, overlay_projection
 from .core import WorkStatusItem
-from .core.background_usage import background_feature_label
+from .core.background_usage import BACKGROUND_USAGE_KIND, background_feature_label
 from .desktop_overlay import DesktopWorkOverlay
 from .overlay_commands import (
     _prepare_codex_window_for_work_overlay_switch,
@@ -63,26 +63,6 @@ def background_usage_to_work_item(
     )
 
 
-def _background_usage_work_items(context: object) -> list[WorkStatusItem]:
-    runtime = getattr(context, "background_usage_runtime", None)
-    pending_today = getattr(runtime, "pending_today", None)
-    if not callable(pending_today):
-        return []
-    try:
-        summaries = pending_today()
-    except Exception as exc:
-        _LOGGER.debug("background_usage_overlay_query_failed error=%s", exc)
-        return []
-    items: list[WorkStatusItem] = []
-    for summary in summaries:
-        if not isinstance(summary, Mapping):
-            continue
-        item = background_usage_to_work_item(summary)
-        if item is not None:
-            items.append(item)
-    return items
-
-
 def _background_usage_notification_for_session(
     context: object,
     session_id: object,
@@ -91,6 +71,18 @@ def _background_usage_notification_for_session(
     get_failures = getattr(runtime, "model_failures", None)
     failures = get_failures() if callable(get_failures) else []
     notice = {"modelFailures": failures} if failures else {}
+    ambient_today = getattr(runtime, "ambient_today", None)
+    if callable(ambient_today):
+        try:
+            ambient_records = [
+                dict(record)
+                for record in ambient_today()
+                if isinstance(record, Mapping)
+            ]
+        except Exception as exc:
+            _LOGGER.debug("background_usage_ambient_query_failed error=%s", exc)
+            ambient_records = []
+        notice["ambientRecords"] = ambient_records
     session_usage = getattr(runtime, "session_usage_for_session", None)
     notification_for_session = (
         session_usage
@@ -142,7 +134,7 @@ def _work_overlay_items_with_background_usage(
     context: object,
     session_items: Sequence[WorkStatusItem],
 ) -> list[WorkStatusItem]:
-    return overlay_projection.append_background_usage(
-        session_items,
-        _background_usage_work_items(context),
-    )
+    # The renderer shelf owns these records. Suppress any retained background
+    # items before publishing the session bubbles to the desktop helper.
+    del context
+    return [item for item in session_items if item.kind != BACKGROUND_USAGE_KIND]

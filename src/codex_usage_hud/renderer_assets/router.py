@@ -251,13 +251,19 @@ TEXT = r"""
       syncSettingsProviderTabNavigation();
       backgroundUsageDomain.positionSessionBackground(root);
     }, { passive: true });
+    rootScope.listen(root, "pointerover", (event) => backgroundUsageDomain.backgroundPointerOver(root, event));
+    rootScope.listen(root, "pointerout", (event) => backgroundUsageDomain.backgroundPointerOut(root, event));
     rootScope.listen(document, "pointerdown", (event) => {
-      if (!event.target?.closest?.('[data-session-background], [data-action="background-usage-open-notification"]')) {
+      if (!event.target?.closest?.('[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]')) {
         backgroundUsageDomain.closeSessionBackground(root);
+        backgroundUsageDomain.closeAmbientBackground(root);
       }
     }, true);
     rootScope.listen(document, "keydown", (event) => {
-      if (event.key !== "Escape" || !backgroundUsageDomain.closeSessionBackground(root, true)) return;
+      if (event.key !== "Escape") return;
+      const closed = backgroundUsageDomain.closeSessionBackground(root, true)
+        || backgroundUsageDomain.closeAmbientBackground(root, true);
+      if (!closed) return;
       event.preventDefault();
       event.stopPropagation();
     }, true);
@@ -797,10 +803,16 @@ TEXT = r"""
         backgroundUsageDomain.toggleSessionBackground(root, action);
         return;
       }
-      if (action.dataset.action === "session-background-close") {
+      if (action.dataset.action === "background-usage-open-ambient") {
         event.preventDefault();
         event.stopPropagation();
-        backgroundUsageDomain.closeSessionBackground(root, true);
+        backgroundUsageDomain.toggleAmbientBackground(root, action);
+        return;
+      }
+      if (action.dataset.action === "background-ambient-open-record") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.openAmbientBackgroundRecord(root, action.dataset.eventId);
         return;
       }
       if (action.dataset.action === "session-background-open-record") {
@@ -1981,6 +1993,15 @@ TEXT = r"""
       currentSession: { ...session, topDetails: next } } };
   }
 
+  function layoutConversationChanged(previous, next) {
+    const previousThread = normalizeThreadId(previous?.rendererSessionId);
+    const nextThread = normalizeThreadId(next?.rendererSessionId);
+    const sameThread = previousThread && nextThread
+      ? previousThread === nextThread
+      : normalizeThreadId(previous?.sessionId) === normalizeThreadId(next?.sessionId);
+    return !sameThread || !!previous?.newSession !== !!next?.newSession;
+  }
+
   window.__codexUsageHudUpdate = (payload) => {
     const previousState = ctx.state.read();
     const previousPayload = currentPayload() || {};
@@ -2063,7 +2084,7 @@ TEXT = r"""
       syncPosition();
       if (!cachedHeaderNode || !cachedComposerNode) syncPositionSettled();
     }
-    if ("sessionSwitch" in domains && wasReady) {
+    if (hasSessionPayload && wasReady && layoutConversationChanged(previousPayload, nextPayload)) {
       invalidateHeaderAnchor();
       invalidateComposerAnchor();
       clearSessionManualGeometry();
@@ -2077,7 +2098,10 @@ TEXT = r"""
   window.__codexUsageHudRemove = ({ preserveState = false } = {}) => {
     const root = document.getElementById(rootId);
     root?.querySelectorAll(".codex-usage-hud-line").forEach(cancelNumericAnimation);
-    if (root) backgroundUsageDomain.closeSessionBackground(root);
+    if (root) {
+      backgroundUsageDomain.closeSessionBackground(root);
+      backgroundUsageDomain.closeAmbientBackground(root);
+    }
     ctx.teardown.run();
     if (preserveState) {
       // Reinstallation must not make an open settings child dialog vanish.

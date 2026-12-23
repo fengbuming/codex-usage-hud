@@ -304,7 +304,14 @@ def _inherited_provider(
     return ""
 
 
-def select_provider(provider: str, *, config_path: Path | None = None, thread_id: str = "", copied_from: str = "") -> dict:
+def select_provider(
+    provider: str,
+    *,
+    config_path: Path | None = None,
+    thread_id: str = "",
+    copied_from: str = "",
+    source_provider_hint: str = "",
+) -> dict:
     from . import codex_provider_config as config
 
     path = config_path or config.default_codex_config_path()
@@ -348,6 +355,14 @@ def select_provider(provider: str, *, config_path: Path | None = None, thread_id
                     if source_provider == PROVIDER_ID:
                         parent = _parent_thread_id(path, copied_from)
                         source_provider = _inherited_provider(db, path, copied_from, parent)
+                if not source_provider or source_provider == PROVIDER_ID:
+                    # The source provider may have been removed from
+                    # config.toml after this conversation was created. The
+                    # renderer can still pass the session's last known HUD
+                    # route, which is sufficient to preserve copy lineage.
+                    fallback = str(source_provider_hint or "").strip().casefold()
+                    if fallback and fallback not in {PROVIDER_ID, "unknown"}:
+                        source_provider = fallback
                 if not source_provider or source_provider == PROVIDER_ID:
                     raise ValueError("无法确认原会话的真实供应商，未绑定副本。")
                 db.execute("INSERT OR IGNORE INTO copies(id, source_provider) VALUES (?, ?)", (thread_id, source_provider))

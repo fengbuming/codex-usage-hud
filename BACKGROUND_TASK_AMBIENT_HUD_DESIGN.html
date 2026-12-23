@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ambient Background Work · HUD Design Concept</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap');
+
+    :root {
+      color-scheme: dark;
+      --ink: #f2f5f7;
+      --muted: #8b98a8;
+      --quiet: #637080;
+      --canvas: #0b0e12;
+      --panel: #11161c;
+      --line: rgba(255, 255, 255, .09);
+      --blue: #8cc7ff;
+      --mint: #a8f0d2;
+      --violet: #c5b8ff;
+      --amber: #ffd98f;
+      --sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+      --mono: 'Space Mono', 'Cascadia Code', monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 1020px;
+      color: var(--ink);
+      font-family: var(--sans);
+      background:
+        radial-gradient(circle at 75% -10%, rgba(102, 140, 190, .16), transparent 34rem),
+        linear-gradient(180deg, #0d1116, var(--canvas) 48%);
+    }
+    button { font: inherit; }
+    .page { width: min(1280px, calc(100vw - 72px)); margin: 0 auto; padding: 46px 0 80px; }
+    .eyebrow { color: var(--blue); font: 700 11px var(--mono); letter-spacing: .11em; text-transform: uppercase; }
+    h1 { margin: 14px 0 10px; max-width: 740px; font-size: 42px; line-height: 1.08; letter-spacing: -.04em; font-weight: 600; }
+    .lede { max-width: 680px; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.6; }
+    .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; }
+    .principle { width: 310px; padding: 18px 0 0 20px; border-left: 1px solid rgba(140,199,255,.42); color: #c4ced8; font-size: 13px; line-height: 1.55; }
+    .principle strong { display: block; color: var(--ink); margin-bottom: 7px; font-size: 14px; }
+
+    .workspace { display: grid; grid-template-columns: minmax(0, 1.32fr) minmax(320px, .68fr); gap: 22px; margin-top: 42px; }
+    .simulator { position: relative; min-height: 650px; overflow: hidden; border: 1px solid var(--line); border-radius: 24px; background: #12171d; box-shadow: 0 28px 90px rgba(0,0,0,.42); }
+    .sim-top { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+    .traffic { display: flex; gap: 7px; }
+    .traffic i { width: 8px; height: 8px; border-radius: 50%; background: #3d4651; }
+    .traffic i:first-child { background: #ff8579; }
+    .traffic i:nth-child(2) { background: #f4c45e; }
+    .traffic i:nth-child(3) { background: #73d39b; }
+    .sim-body { position: relative; min-height: 585px; padding: 50px 54px 130px; }
+    .sim-title { color: #eef3f7; font-size: 20px; letter-spacing: -.02em; }
+    .sim-subtitle { margin-top: 9px; color: var(--quiet); font-size: 12px; }
+    .message { width: 72%; margin-top: 70px; padding: 17px 19px; border: 1px solid rgba(255,255,255,.06); border-radius: 15px; background: rgba(255,255,255,.027); color: #aab5c1; font-size: 13px; line-height: 1.7; }
+    .message em { color: #e2e8ef; font-style: normal; }
+    .composer { position: absolute; left: 54px; right: 54px; bottom: 112px; height: 42px; border: 1px solid rgba(255,255,255,.11); border-radius: 14px; background: rgba(0,0,0,.18); color: #647080; display: flex; align-items: center; padding: 0 15px; font-size: 12px; }
+    .hud { position: absolute; right: 24px; bottom: 23px; left: 24px; display: flex; align-items: center; justify-content: flex-end; gap: 12px; height: 55px; padding: 9px 12px 9px 15px; border: 1px solid rgba(255,255,255,.1); border-radius: 18px; background: rgba(14,18,23,.82); box-shadow: 0 12px 26px rgba(0,0,0,.22); backdrop-filter: blur(18px); }
+    .hud-label { margin-right: auto; color: #718091; font: 11px var(--mono); letter-spacing: .02em; }
+    .hud-stat { color: #c4cfda; font: 12px var(--mono); }
+    .ambient-trigger { position: relative; width: 35px; height: 35px; border: 0; border-radius: 50%; background: rgba(255,255,255,.05); cursor: pointer; transition: transform .22s ease, background .22s ease; }
+    .ambient-trigger:hover, .ambient-trigger:focus-visible { transform: scale(1.08); background: rgba(140,199,255,.13); outline: none; }
+    .ambient-trigger::before { content: ''; position: absolute; inset: 8px; border: 1px solid rgba(171,228,255,.72); border-radius: 50%; box-shadow: 0 0 11px rgba(140,199,255,.24); }
+    .ambient-trigger::after { content: ''; position: absolute; top: 6px; left: 19px; width: 4px; height: 4px; border-radius: 50%; background: var(--mint); box-shadow: -11px 11px 0 -1px var(--blue), 11px 9px 0 -1px var(--violet); }
+    .ambient-trigger.active::before { animation: breathe 2.8s ease-in-out infinite; }
+    .ambient-trigger.active::after { animation: twinkle 1.8s ease-in-out infinite alternate; }
+    @keyframes breathe { 0%,100% { transform: scale(.86); opacity: .55; } 50% { transform: scale(1.15); opacity: 1; } }
+    @keyframes twinkle { from { opacity: .42; } to { opacity: 1; } }
+    .quiet-trace { position: absolute; right: 55px; bottom: 84px; width: 88px; height: 25px; pointer-events: none; opacity: 0; }
+    .quiet-trace::before { content: ''; position: absolute; right: 4px; top: 12px; width: 70px; height: 1px; background: linear-gradient(90deg, transparent, rgba(197,184,255,.54)); transform-origin: right; transform: scaleX(.1); }
+    .quiet-trace::after { content: ''; position: absolute; right: 0; top: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--violet); box-shadow: 0 0 12px rgba(197,184,255,.95); }
+    .quiet-trace.show { animation: trace-in 2.6s ease both; }
+    @keyframes trace-in { 0% { opacity: 0; transform: translate(25px, 8px); } 18% { opacity: .95; } 72% { opacity: .54; } 100% { opacity: 0; transform: translate(-12px, 0); } }
+    .quiet-trace.show::before { animation: trace-line 2.6s ease both; }
+    @keyframes trace-line { 0% { transform: scaleX(.08); opacity: 0; } 20% { transform: scaleX(1); opacity: 1; } 76% { opacity: .26; } 100% { opacity: 0; } }
+
+    .popover { position: absolute; right: 22px; bottom: 84px; z-index: 4; width: 270px; padding: 12px; border: 1px solid rgba(255,255,255,.13); border-radius: 17px; background: rgba(21,27,34,.93); box-shadow: 0 18px 46px rgba(0,0,0,.45); backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transform: translateY(8px) scale(.98); transition: opacity .2s ease, transform .2s ease; }
+    .popover.open { opacity: 1; pointer-events: auto; transform: translateY(0) scale(1); }
+    .popover-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 10px; color: #e7edf2; font-size: 12px; }
+    .popover-head span { color: var(--quiet); font-size: 10px; }
+    .task-row { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; min-height: 37px; padding: 8px 7px; border-top: 1px solid rgba(255,255,255,.06); }
+    .task-row .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 8px currentColor; }
+    .task-row .dot.violet { background: var(--violet); }
+    .task-row b { display: block; color: #dbe4eb; font-size: 11px; font-weight: 500; }
+    .task-row small { display: block; margin-top: 2px; color: var(--quiet); font: 9px var(--mono); }
+    .task-row time { color: #7e8b99; font: 9px var(--mono); }
+    .quiet-shelf { position: absolute; right: 69px; bottom: 86px; z-index: 3; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid rgba(197,184,255,.24); border-radius: 12px; background: rgba(26,25,38,.84); box-shadow: 0 7px 20px rgba(0,0,0,.25); opacity: 0; pointer-events: none; transform: translateY(5px); transition: opacity .22s ease, transform .22s ease; }
+    .quiet-shelf.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
+    .quiet-shelf i { width: 4px; height: 4px; border-radius: 50%; background: var(--violet); }
+    .quiet-shelf i:nth-child(2) { opacity: .64; } .quiet-shelf i:nth-child(3) { opacity: .35; }
+    .quiet-shelf span { margin-left: 3px; color: #bdb6de; font-size: 10px; }
+
+    .side { padding: 5px 4px; }
+    .side h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; font-weight: 500; }
+    .side p { margin: 9px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .control-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 21px; }
+    .control-row button { padding: 8px 11px; border: 1px solid rgba(255,255,255,.12); border-radius: 9px; color: #dbe5ed; background: rgba(255,255,255,.045); font-size: 11px; cursor: pointer; transition: .2s ease; }
+    .control-row button:hover, .control-row button:focus-visible { border-color: rgba(140,199,255,.55); background: rgba(140,199,255,.12); outline: none; }
+    .note-list { margin-top: 30px; border-top: 1px solid var(--line); }
+    .note { padding: 17px 0; border-bottom: 1px solid var(--line); }
+    .note strong { display: flex; align-items: center; gap: 9px; color: #e9eef2; font-size: 13px; font-weight: 500; }
+    .note strong i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 8px rgba(140,199,255,.7); }
+    .note:nth-child(2) strong i { background: var(--violet); box-shadow: 0 0 8px rgba(197,184,255,.7); }
+    .note:nth-child(3) strong i { background: var(--mint); box-shadow: 0 0 8px rgba(168,240,210,.7); }
+    .note p { margin: 7px 0 0 15px; color: var(--quiet); font-size: 12px; line-height: 1.55; }
+    .timeline { margin-top: 26px; padding: 17px 15px 14px; border-radius: 15px; background: rgba(255,255,255,.035); }
+    .timeline-title { color: #e5edf3; font-size: 12px; }
+    .timeline-track { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 13px; }
+    .phase { position: relative; padding-top: 13px; border-top: 1px solid rgba(140,199,255,.32); color: var(--quiet); font-size: 10px; line-height: 1.4; }
+    .phase::before { content: ''; position: absolute; top: -3px; left: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+    .phase b { display: block; color: #cbd6df; font-weight: 500; }
+    .phase small { display: block; margin-top: 3px; font: 9px var(--mono); color: #65717f; }
+    .legend { margin-top: 14px; color: #687584; font-size: 10px; line-height: 1.6; }
+    .legend code { color: #9fb2c6; font: 10px var(--mono); }
+    .footer { margin-top: 42px; color: #5b6875; font-size: 11px; line-height: 1.6; }
+    .footer b { color: #9eabb8; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">codex usage hud · renderer concept</div>
+        <h1>Background work, with a little more air.</h1>
+        <p class="lede">把后台活动变成桌面边缘的一点“生命感”。有事时会呼吸、会留下短暂轨迹，想看时再靠近，不把验收任务推到用户面前。</p>
+      </div>
+      <div class="principle"><strong>Apple-like restraint</strong>小、静、可发现。状态先以光和节奏传达，文字与列表只在用户主动靠近后出现。</div>
+    </header>
+
+    <section class="workspace" aria-label="HUD 交互预览">
+      <div class="simulator">
+        <div class="sim-top"><span class="traffic"><i></i><i></i><i></i></span><span>renderer / active session</span><span>09:41</span></div>
+        <div class="sim-body">
+          <div class="sim-title">Untitled session</div>
+          <div class="sim-subtitle">A calm surface for the work that is already happening.</div>
+          <div class="message">今天的变更会在后台继续处理。<br><em>你可以继续当前会话，完成后我会在边缘留下一点提示。</em></div>
+          <div class="composer">Ask Codex anything…</div>
+
+          <div class="quiet-trace" id="trace" aria-hidden="true"></div>
+          <div class="quiet-shelf" id="shelf" title="展开后台任务"><i></i><i></i><i></i><span>后台轨迹</span></div>
+          <div class="popover" id="popover">
+            <div class="popover-head">关联中的工作 <span>靠近后显示</span></div>
+            <div class="task-row"><i class="dot"></i><div><b>整理 renderer 合约</b><small>与你的会话相关 · 进行中</small></div><time>12s</time></div>
+            <div class="task-row"><i class="dot violet"></i><div><b>等待测试回报</b><small>后台观察 · 已完成</small></div><time>刚刚</time></div>
+          </div>
+          <div class="popover" id="quietPopover">
+            <div class="popover-head">后台轨迹 <span>集中收纳</span></div>
+            <div class="task-row"><i class="dot violet"></i><div><b>索引缓存已更新</b><small>独立任务 · 已完成</small></div><time>刚刚</time></div>
+            <div class="task-row"><i class="dot violet"></i><div><b>同步项目目录</b><small>独立任务 · 进行中</small></div><time>36s</time></div>
+            <div class="task-row"><i class="dot"></i><div><b>状态已归档</b><small>无需处理</small></div><time>1m</time></div>
+          </div>
+
+          <div class="hud">
+            <span class="hud-label">usage</span><span class="hud-stat">42%</span>
+            <button class="ambient-trigger" id="ambient" aria-label="查看后台关联工作" title="查看后台关联工作"></button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="side">
+        <h2>交互预览</h2>
+        <p>用下面的按钮触发状态。预览中的圆环、微光和轨迹分别对应两类后台工作。</p>
+        <div class="control-row">
+          <button id="linkedBtn">触发关联请求</button>
+          <button id="unlinkedBtn">出现独立后台任务</button>
+          <button id="resetBtn">回到安静态</button>
+        </div>
+        <div class="note-list">
+          <div class="note"><strong><i></i>关联请求 · orbit signal</strong><p>底部右侧保留一个无数字的微型轨道。请求活跃时只做缓慢呼吸和一颗微光闪烁，hover 或 click 才展开两行轻量列表。</p></div>
+          <div class="note"><strong><i></i>独立任务 · quiet trace</strong><p>不再从 HUD 冒出方向会话气泡。任务完成或更新时沿边缘划过一条短轨迹，随后收进三颗微点组成的“后台轨迹”小架子。</p></div>
+          <div class="note"><strong><i></i>集中处理 · one shelf</strong><p>点开后使用一个紧凑列表承载所有独立任务。没有逐条关闭动作，列表只展示状态和时间，用户无需逐个验收。</p></div>
+        </div>
+        <div class="timeline">
+          <div class="timeline-title">动效节奏 · 只在有事件时发生</div>
+          <div class="timeline-track">
+            <div class="phase"><b>出现</b>微光从边缘掠过<small>0–260ms</small></div>
+            <div class="phase"><b>存在</b>呼吸，不闪烁<small>260ms–持续</small></div>
+            <div class="phase"><b>靠近</b>列表柔和展开<small>hover / click</small></div>
+            <div class="phase"><b>收束</b>轨迹淡出归档<small>1.6s</small></div>
+          </div>
+          <div class="legend">状态映射 · <code>blue</code> 关联中 · <code>violet</code> 独立后台 · <code>mint</code> 已完成。默认无红色计数，也没有强制确认语义。</div>
+        </div>
+      </aside>
+    </section>
+
+    <div class="footer"><b>设计取舍</b> 这版把“发现”放在节奏和形状上，把“验收”留给主动打开的瞬间。具体接入时可以继续复用当前 renderer HUD 的右下定位和事件数据，只替换表达层。</div>
+  </main>
+
+  <script>
+    const ambient = document.querySelector('#ambient');
+    const popover = document.querySelector('#popover');
+    const quietPopover = document.querySelector('#quietPopover');
+    const trace = document.querySelector('#trace');
+    const shelf = document.querySelector('#shelf');
+    const linkedBtn = document.querySelector('#linkedBtn');
+    const unlinkedBtn = document.querySelector('#unlinkedBtn');
+    const resetBtn = document.querySelector('#resetBtn');
+
+    ambient.addEventListener('click', () => {
+      popover.classList.toggle('open');
+      quietPopover.classList.remove('open');
+      shelf.classList.remove('show');
+    });
+    shelf.addEventListener('click', () => {
+      quietPopover.classList.toggle('open');
+      popover.classList.remove('open');
+      shelf.classList.remove('show');
+    });
+    linkedBtn.addEventListener('click', () => {
+      ambient.classList.add('active');
+      popover.classList.remove('open');
+      quietPopover.classList.remove('open');
+      window.setTimeout(() => popover.classList.add('open'), 440);
+    });
+    unlinkedBtn.addEventListener('click', () => {
+      ambient.classList.remove('active');
+      popover.classList.remove('open');
+      quietPopover.classList.remove('open');
+      shelf.classList.remove('show');
+      trace.classList.remove('show');
+      void trace.offsetWidth;
+      trace.classList.add('show');
+      window.setTimeout(() => shelf.classList.add('show'), 1750);
+    });
+    resetBtn.addEventListener('click', () => {
+      ambient.classList.remove('active');
+      popover.classList.remove('open');
+      quietPopover.classList.remove('open');
+      shelf.classList.remove('show');
+      trace.classList.remove('show');
+    });
+  </script>
+</body>
+</html>

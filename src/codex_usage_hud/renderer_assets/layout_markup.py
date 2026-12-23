@@ -27,23 +27,31 @@ TEXT = r"""
           <button type="button" class="codex-usage-hud-background-notification"
             data-action="background-usage-open-notification" data-visible="false"
             aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-session-background"
-            title="后台用量提醒" aria-label="后台用量提醒" aria-hidden="true" tabindex="-1">
-            <span aria-hidden="true">▥</span>
-            <span class="codex-usage-hud-background-notification-count"
-              data-field="backgroundUsageNotificationCount" hidden></span>
+            title="关联后台工作" aria-label="关联后台工作" aria-hidden="true" tabindex="-1">
+            <span class="codex-usage-hud-background-orbit" aria-hidden="true"></span>
           </button>
         `;
       }
 
       function sessionBackgroundMarkup() {
         return `
-          <section id="${rootId}-session-background" class="codex-usage-hud-session-background"
-            role="dialog" aria-label="当前会话用量" data-session-background hidden>
-            <header><strong>当前会话用量</strong>
-              <button type="button" data-action="session-background-close" aria-label="关闭当前会话用量" title="关闭">×</button>
-            </header>
-            <div data-session-background-body></div>
-            <footer>费用为本机估算 · 后台记录单列</footer>
+          <button type="button" class="codex-usage-hud-background-ambient-shelf"
+            data-action="background-usage-open-ambient" data-visible="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
+            title="后台轨迹" aria-label="展开后台轨迹" hidden>
+            <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>后台轨迹</span>
+          </button>
+          <div class="codex-usage-hud-background-ambient-trace" data-background-ambient-trace aria-hidden="true"></div>
+          <section id="${rootId}-background-ambient" class="codex-usage-hud-background-popover"
+            role="dialog" aria-label="后台轨迹" data-background-ambient hidden>
+            <header><strong>后台轨迹</strong><span>今日</span></header>
+            <div class="codex-usage-hud-background-popover-body" data-background-ambient-body></div>
+          </section>
+          <section id="${rootId}-session-background" class="codex-usage-hud-background-popover"
+            role="dialog" aria-label="关联中的后台工作" data-session-background hidden>
+            <header><strong>关联中的工作</strong><span>当前会话</span></header>
+            <div class="codex-usage-hud-background-popover-body" data-session-background-body></div>
           </section>
         `;
       }

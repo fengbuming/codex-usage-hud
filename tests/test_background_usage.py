@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,12 @@ from codex_usage_hud.core.background_usage import (
     visible_session_source_prompt,
 )
 from codex_usage_hud.background_usage_runtime import BackgroundUsageRuntime
+from codex_usage_hud.core import WorkStatusItem
 from codex_usage_hud.core.runtime_events import RuntimeEventBus
+from codex_usage_hud.overlay_runtime import (
+    _background_usage_notification_for_session,
+    _work_overlay_items_with_background_usage,
+)
 
 
 VISIBLE_ID = "10000000-0000-4000-8000-000000000001"
@@ -539,6 +545,10 @@ class BackgroundUsageScannerTests(unittest.TestCase):
             self.assertEqual(detail["associationKind"], "multiple_source_sessions")
             for session in (VISIBLE_ID, RELATED_SESSION_ID):
                 self.assertEqual(store.session_records(session)["recordCount"], 1)
+            self.assertEqual(
+                store.pending_today(now=datetime.fromtimestamp(now).astimezone(), include_confirmed=True),
+                [],
+            )
             self.assertFalse(scanner.scan().content_changed)
 
     def test_mapped_usage_uses_upstream_model_and_counts_once(self):
@@ -2363,6 +2373,19 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
                     ["background_usage_changed"],
                 )
                 self.assertEqual(len(runtime.pending_today()), 1)
+                context = SimpleNamespace(background_usage_runtime=runtime)
+                ambient = _background_usage_notification_for_session(context, "")
+                self.assertEqual([row["eventId"] for row in ambient["ambientRecords"]], [BACKGROUND_ID])
+                self.assertEqual(ambient["ambientRecords"][0]["requestCount"], 1)
+                session = WorkStatusItem(id="session", title="会话", status="running", status_label="运行", detail="")
+                retained = WorkStatusItem(
+                    id=BACKGROUND_ID, kind="background_usage", title="后台",
+                    status="background_usage", status_label="后台", detail="",
+                )
+                self.assertEqual(
+                    _work_overlay_items_with_background_usage(context, [session, retained]),
+                    [session],
+                )
                 self.assertIsNotNone(_FakeWatcher.instance)
                 assert _FakeWatcher.instance is not None
                 self.assertEqual(len(_FakeWatcher.instance.specs), 7)
@@ -2394,6 +2417,10 @@ class BackgroundUsageRuntimeTests(unittest.TestCase):
                     ["background_usage_changed"],
                 )
                 self.assertEqual(runtime.detail(BACKGROUND_ID)["requestCount"], 2)
+                self.assertEqual(runtime.ambient_today()[0]["requestCount"], 2)
+                self.assertTrue(runtime.confirm(BACKGROUND_ID))
+                self.assertEqual(runtime.pending_today(), [])
+                self.assertEqual(runtime.ambient_today()[0]["eventId"], BACKGROUND_ID)
             finally:
                 runtime.close()
             self.assertTrue(_FakeWatcher.instance.closed)

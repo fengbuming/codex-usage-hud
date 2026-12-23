@@ -1113,6 +1113,7 @@ class BackgroundUsageStore:
         *,
         now: datetime | None = None,
         limit: int = 20,
+        include_confirmed: bool = False,
     ) -> list[dict[str, object]]:
         today_start = _today_start_timestamp(now)
         with closing(self._connect()) as connection:
@@ -1124,14 +1125,15 @@ class BackgroundUsageStore:
                          WHERE r.event_id=e.event_id AND r.model<>'') AS models
                 FROM background_events e
                 WHERE e.classification_state='background'
-                  AND e.confirmed_at IS NULL
+                  AND (? OR e.confirmed_at IS NULL)
                   AND e.related_session_id=''
+                  AND e.association_kind<>'multiple_source_sessions'
                   AND e.last_seen_at>=?
                   AND e.request_count>0
-                ORDER BY e.last_seen_at DESC
+                ORDER BY e.last_seen_at DESC, e.event_id
                 LIMIT ?
                 """,
-                (today_start, max(1, min(int(limit), 100))),
+                (include_confirmed, today_start, max(1, min(int(limit), 100))),
             ).fetchall()
         return [self._event_summary(row, today_start=today_start) for row in rows]
 

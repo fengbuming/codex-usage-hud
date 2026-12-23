@@ -528,7 +528,7 @@ const domain = createBackgroundUsageDomain(ctx, shared);
     assert "background-usage-filter-cache-ok" in completed.stdout
 
 
-def test_session_background_popover_keeps_read_records_and_rejects_stale_details() -> None:
+def test_background_activity_popovers_keep_compact_rows_and_passive_preview() -> None:
     factory = BACKGROUND_USAGE.split(
         "  const backgroundUsageDomain = ctx.domains.register(", 1
     )[0]
@@ -537,76 +537,127 @@ const assert = require("node:assert/strict");
 const sent = [];
 const ctx = {
   bindings: {available: () => true, send: (_, data) => sent.push(data)},
-  lifecycle: {timeout: () => 1, clearTimeout: () => {}},
+  lifecycle: {timeout: (_, callback) => { pending = callback; return 1; },
+    clearTimeout: (id) => { if (id) pending = null; }},
 };
-const settingsCommandBindingName = "settings";
-const backgroundUsageRequestTimeoutMs = 5000;
+let pending = null;
+const submitSettingsCommand = (command) => { sent.push(command); return true; };
 const escapeHtml = String;
 const humanizeTokens = String;
 global.innerWidth = 900;
 global.innerHeight = 700;
 global.document = {activeElement: null};
-const badge = {};
 const collapsed = {dataset: {}};
-const trigger = {
+const panel = {
+  dataset: {}, getBoundingClientRect: () => ({width:400,height:24,top:645,right:720,bottom:669}),
+};
+const makeTrigger = (action) => ({
+  hidden: true, style: {}, offsetWidth: 80,
   attributes: {}, dataset: {},
-  closest: selector => selector === '[data-panel="request"]'
-    ? {getBoundingClientRect: () => ({width:400,height:24,top:645,right:720,bottom:669})}
-    : collapsed,
-  querySelector: () => badge,
+  closest(selector) {
+    if (selector === '[data-panel="request"]') return panel;
+    if (selector === '.codex-usage-hud-collapsed') return collapsed;
+    return selector.includes(action) ? this : null;
+  },
+  getClientRects: () => [1],
+  getBoundingClientRect: () => ({width:80,height:22,top:615,right:708,bottom:637}),
+  contains: () => false,
   setAttribute: function(key, value) { this.attributes[key] = value; },
   focus() {},
-};
-const body = {innerHTML:"",querySelectorAll: () => []};
-const popup = {
+});
+const linkedAction = "background-usage-open-notification";
+const ambientAction = "background-usage-open-ambient";
+const trigger = makeTrigger(linkedAction);
+trigger.dataset.action = linkedAction;
+const shelf = makeTrigger(ambientAction);
+shelf.dataset.action = ambientAction;
+const trace = {hidden: true, dataset: {}, style: {}};
+const row = {focus() { document.activeElement = this; }};
+const body = {innerHTML:"",querySelectorAll: () => [], querySelector: () => row};
+const ambientBody = {innerHTML:"",querySelectorAll: () => [], querySelector: () => row};
+const makePopup = (selector, contents) => ({
   hidden:true, style:{}, offsetWidth:370, offsetHeight:220, scrollHeight:220,
-  querySelector: selector => selector === "[data-session-background-body]" ? body : {focus() {}},
+  querySelector: key => key === selector ? contents : row,
+});
+const popup = makePopup("[data-session-background-body]", body);
+const ambientPopup = makePopup("[data-background-ambient-body]", ambientBody);
+const nodes = {
+  '[data-action="background-usage-open-ambient"]': shelf,
+  "[data-background-ambient]": ambientPopup, "[data-session-background]": popup,
+  "[data-background-ambient-trace]": trace, '[data-panel="request"]': panel,
 };
-const root = {querySelector: () => popup, querySelectorAll: () => [trigger]};
+const root = {
+  dataset: {hudReady: "true"}, contains: () => true,
+  querySelector: key => nodes[key] || null,
+  querySelectorAll: key => [key.includes(linkedAction) ? trigger : shelf],
+};
 const record = {
   eventId:"event-1", featureLabel:"任务标题与描述", models:["gpt-test"],
-  totalTokens:1200, estimatedCostUsd:.01, unread:true,
+  lastSeenAt:new Date().toISOString(), totalTokens:1200, estimatedCostUsd:.01, unread:true,
 };
 let payload = {
   sessionId:"session-a", topDetails:{sessionCost:"$0.21",sessionTokens:"122k"},
-  backgroundUsageNotification:{sessionId:"session-a",recordCount:1,count:1,records:[record]},
+  backgroundUsageNotification:{sessionId:"session-a",recordCount:1,count:1,records:[record],
+    ambientRecords: [{...record, eventId:"event-2", featureLabel:"独立任务"}]},
 };
 const currentPayload = () => payload;
 const backgroundUsageState = {detailRequestId:""};
 const domain = createBackgroundUsageDomain(ctx, {});
-(async () => {
-  domain.updateSessionBackgroundTotals(payload);
-  domain.renderBackgroundUsageNotification(root,payload);
-  assert.equal(trigger.dataset.visible,"true");
-  assert.equal(badge.hidden,false);
-  domain.toggleSessionBackground(root,trigger);
-  assert.equal(popup.hidden,false);
-  assert.match(body.innerHTML,/\$0\.21/);
-  assert.equal(popup.style.top,"417px");
-  assert.equal(sent.length,0);
-  await domain.selectSessionBackground(root,"different-session-record");
-  assert.equal(sent.length,0);
-  await domain.selectSessionBackground(root,"event-1");
-  assert.equal(sent[0].action,"backgroundUsageDetail");
-  assert.equal(sent[0].markViewed,true);
-  const detail = {kind:"detail",requestId:sent[0].requestId,eventId:"event-1",
-    payload:{requests:[{model:"detail-model",totalTokens:1200,estimatedCostUsd:.01}]}};
-  payload.backgroundUsageNotification = {...payload.backgroundUsageNotification,count:0,records:[{...record,unread:false}]};
-  domain.apply(root,{...payload,settingsCommandStatus:{backgroundUsageResponse:detail}});
-  assert.equal(trigger.dataset.visible,"true");
-  assert.equal(badge.hidden,true);
-  assert.match(body.innerHTML,/detail-model/);
-  await domain.selectSessionBackground(root,"event-1");
-  await domain.selectSessionBackground(root,"event-1");
-  payload = {...payload,sessionId:"session-b"};
-  domain.renderBackgroundUsageNotification(root,payload);
-  assert.equal(trigger.dataset.visible,"false");
-  assert.equal(popup.hidden,true);
-  const snapshot = body.innerHTML;
-  domain.apply(root,{...payload,settingsCommandStatus:{backgroundUsageResponse:{...detail,requestId:sent[1].requestId}}});
-  assert.equal(popup.hidden,true);
-  assert.equal(body.innerHTML,snapshot);
-})().catch(error => {console.error(error);process.exitCode=1;});
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(trigger.dataset.visible,"true");
+assert.equal(trigger.dataset.active,"true");
+assert.equal(shelf.hidden,false);
+assert.equal(trace.dataset.pulse,"true");
+assert.equal(ambientPopup.hidden,true);
+assert.equal(popup.hidden,true);
+
+const hover = {target:trigger,pointerType:"mouse",relatedTarget:null};
+domain.backgroundPointerOver(root,hover);
+pending();
+assert.equal(popup.hidden,false);
+assert.match(body.innerHTML,/任务标题与描述/);
+assert.match(body.innerHTML,/与此会话相关 · gpt-test/);
+assert.match(body.innerHTML,/<time[^>]*>刚刚<\/time>/);
+assert.doesNotMatch(body.innerHTML,/未查看|会话估算|tokens|\$0\.21|\$0\.01/);
+assert.equal(document.activeElement,null);
+assert.equal(popup.style.top,"417px");
+domain.backgroundPointerOut(root,hover);
+pending();
+assert.equal(popup.hidden,true);
+assert.equal(sent.length,0);
+
+trace.dataset.pulse = "false";
+trigger.dataset.active = "false";
+const notice = payload.backgroundUsageNotification;
+notice.count = 0;
+notice.records = [{...record,unread:false}];
+notice.ambientRecords = notice.ambientRecords.map(row => ({...row,unread:false}));
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(trigger.dataset.active,"false");
+assert.equal(trace.dataset.pulse,"false");
+assert.equal(shelf.hidden,false);
+domain.toggleSessionBackground(root,trigger);
+domain.openSessionBackgroundRecord(root,"event-2");
+assert.equal(sent.length,0);
+payload = {...payload,sessionId:"session-b"};
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(trigger.dataset.visible,"false");
+assert.equal(popup.hidden,true);
+assert.equal(shelf.hidden,false);
+
+domain.toggleAmbientBackground(root,shelf);
+assert.equal(ambientPopup.hidden,false);
+assert.equal(document.activeElement,row);
+assert.match(ambientBody.innerHTML,/独立任务/);
+assert.match(ambientBody.innerHTML,/gpt-test/);
+assert.doesNotMatch(ambientBody.innerHTML,/任务标题与描述|未查看|tokens/);
+assert.equal(sent.length,0);
+domain.openAmbientBackgroundRecord(root,"event-1");
+assert.equal(sent.length,0);
+domain.openAmbientBackgroundRecord(root,"event-2");
+assert.deepEqual(sent,[{action:"openBackgroundUsage",eventId:"event-2"}]);
+assert.equal(ambientPopup.hidden,true);
+assert.equal(shelf.hidden,false);
 """
     completed = subprocess.run(
         ["node", "--input-type=commonjs"],

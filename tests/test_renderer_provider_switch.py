@@ -13,7 +13,7 @@ from codex_usage_hud.renderer_assets.settings_shell import TEXT
 def test_runtime_resolves_manager_across_desktop_bundles(
     tmp_path, manager_bundle, shared_unavailable
 ):
-    start = TEXT.index("      async function resolveCodexProviderRuntime()")
+    start = TEXT.index("      async function resolveCodexProviderRuntime(")
     end = TEXT.index("      function desktopModelReasoningEffort", start)
     resolver = TEXT[start:end].replace("await import(href)", "await importModule(href)")
     script = (r'''
@@ -70,7 +70,7 @@ async function importModule(href) {
 
 @pytest.mark.parametrize("failed_entry", [False, True])
 def test_runtime_discovers_indirect_manager_and_reuses_factory_with_live_scope(tmp_path, failed_entry):
-    start = TEXT.index("      async function resolveCodexProviderRuntime()")
+    start = TEXT.index("      async function resolveCodexProviderRuntime(")
     end = TEXT.index("      function desktopModelReasoningEffort", start)
     resolver = TEXT[start:end].replace("await import(href)", "await importModule(href)")
     script = r'''
@@ -139,7 +139,7 @@ async function fetch(href) {
 
 
 def test_runtime_discovers_rspack_cached_manager_without_executing_factories(tmp_path):
-    start = TEXT.index("      async function resolveCodexProviderRuntime()")
+    start = TEXT.index("      async function resolveCodexProviderRuntime(")
     end = TEXT.index("      function desktopModelReasoningEffort", start)
     resolver = TEXT[start:end].replace("await import(href)", "await importModule(href)")
     script = r'''

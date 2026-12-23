@@ -75,6 +75,8 @@ class BackgroundUsageRuntime:
         self._notification_index: dict[str, dict[str, object]] = {}
         self._session_records_key = ""
         self._session_records: dict[str, object] = {}
+        self._ambient_records: list[dict[str, object]] = []
+        self._ambient_records_date = ""
         self._refresh_notification_index()
         self._wake = threading.Event()
         self._closed = threading.Event()
@@ -182,6 +184,20 @@ class BackgroundUsageRuntime:
 
     def pending_today(self) -> list[dict[str, object]]:
         return self.store.pending_today()
+
+    def ambient_today(self) -> list[dict[str, object]]:
+        """Return today's independent records without a read/confirmation queue."""
+        now = self._local_now()
+        date_key = now.date().isoformat()
+        with self._notification_lock:
+            if self._ambient_records_date != date_key:
+                fields = ("eventId", "featureLabel", "lastSeenAt", "requestCount", "totalTokens", "models")
+                self._ambient_records = [
+                    {field: record[field] for field in fields}
+                    for record in self.store.pending_today(now=now, include_confirmed=True)
+                ]
+                self._ambient_records_date = date_key
+            return [dict(record) for record in self._ambient_records]
 
     def notification_for_session(self, session_id: object) -> dict[str, object]:
         """Return the unread background notification for one canonical session."""
@@ -367,6 +383,7 @@ class BackgroundUsageRuntime:
             }
             self._session_records_key = ""
             self._session_records = {}
+            self._ambient_records_date = ""
 
     def _publish_changed(self, *, reason: str, event_id: str = "") -> None:
         publish = getattr(self.event_bus, "publish", None)

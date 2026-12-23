@@ -1004,6 +1004,11 @@ def _provider_registry_payload(context: object) -> dict[str, object]:
             "profiles": list(getattr(entry, "profile_names", ())),
             "historicalOnly": bool(getattr(entry, "historical_only", False)),
             "defined": bool(getattr(entry, "from_provider_definition", False)),
+            "configured": bool(
+                getattr(entry, "from_base_config", False)
+                or getattr(entry, "from_profile", False)
+                or getattr(entry, "from_provider_definition", False)
+            ),
             "name": str(getattr(entry, "name", "") or ""),
             "baseUrl": str(getattr(entry, "base_url", "") or ""),
             "useProxy": bool(getattr(entry, "use_proxy", False)),

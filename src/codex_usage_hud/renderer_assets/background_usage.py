@@ -6,7 +6,10 @@ TEXT = r"""
       let backgroundUsagePolicyTimeoutId = 0;
       let backgroundUsageJumpEventId = "";
       let sessionBackground = null;
-      let sessionBackgroundTotals = null;
+      let ambientBackground = null;
+      let ambientRecords = [];
+      let backgroundHoverTimer = 0;
+      let backgroundLeaveTimer = 0;
       let gitMutationCache = null;
       let unsubscribeGitMutations = null;
       const observedGitMutations = new WeakSet();
@@ -138,33 +141,178 @@ TEXT = r"""
 
       function renderBackgroundUsageNotification(root, payload) {
         const notification = sessionBackgroundNotification(payload);
-        const count = Math.max(0, Number(notification?.count || 0));
-        const recordCount = Number(notification?.recordCount || 0);
-        const visible = recordCount > 0;
+        const visible = !!notification?.records.length;
+        const signature = notification
+          ? JSON.stringify([notification.sessionId, backgroundRecordsSignature(notification.records)]) : "";
         if (sessionBackground && (!visible || notification.sessionId !== sessionBackground.sessionId)) {
           closeSessionBackground(root);
         }
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) => {
           button.dataset.visible = String(visible);
+          if (!visible) button.dataset.active = "false";
+          if (visible && button.dataset.signature !== signature && !document.hidden && button.getClientRects().length) {
+            button.dataset.active = "true";
+          }
+          button.dataset.signature = signature;
           const collapsed = button.closest(".codex-usage-hud-collapsed");
           const header = button.closest(".codex-usage-hud-panel-header");
           if (collapsed) collapsed.dataset.notificationVisible = String(visible);
           if (header) header.dataset.notificationVisible = String(visible);
           button.setAttribute("aria-hidden", String(!visible));
-          button.setAttribute("aria-expanded", String(!!sessionBackground));
+          button.setAttribute("aria-expanded", String(sessionBackground?.anchor === button));
           button.tabIndex = visible ? 0 : -1;
-          const label = visible
-            ? `关联后台记录 ${recordCount.toLocaleString()} 条${count ? `，${count.toLocaleString()} 条未查看` : ""}`
-            : "关联后台记录";
+          const label = visible ? "查看关联中的后台工作" : "关联后台工作";
           button.title = label;
           button.setAttribute("aria-label", label);
-          const badge = button.querySelector('[data-field="backgroundUsageNotificationCount"]');
-          if (badge) {
-            badge.hidden = !count;
-            badge.textContent = count > 99 ? "99+" : String(count);
-          }
         });
-        if (sessionBackground) syncSessionBackground(root, notification, payload);
+        renderAmbientBackground(root, payload);
+        if (sessionBackground) syncSessionBackground(root, notification);
+      }
+
+      function backgroundRecordsSignature(records) {
+        // Reading a record only changes its acknowledgement fields. Such a
+        // change must not restart a visual signal or create a new task to clear.
+        return JSON.stringify(records.map((record) => [
+          record.eventId, record.lastSeenAt, record.requestCount, record.totalTokens,
+        ]));
+      }
+
+      function ambientBackgroundRecords(payload) {
+        const records = payload?.backgroundUsageNotification?.ambientRecords;
+        return Array.isArray(records)
+          ? records.filter((record) => record && typeof record === "object" && record.eventId)
+          : [];
+      }
+
+      function backgroundPopoverRows(records, action, linked = false) {
+        const now = Date.now();
+        return records.map((record) => {
+          const eventId = String(record?.eventId || "").trim();
+          if (!eventId) return "";
+          const label = String(record?.featureLabel || "后台任务");
+          const models = Array.isArray(record?.models) && record.models.length
+            ? record.models.join(" + ") : "未知模型";
+          const timestamp = String(record?.lastSeenAt || "");
+          const minutes = Math.max(0, Math.floor((now - Date.parse(timestamp)) / 60000));
+          const time = minutes < 1 ? "刚刚" : minutes < 60 ? `${minutes} 分钟前`
+            : backgroundUsageTime(timestamp, { compact: true });
+          const subtitle = linked ? `与此会话相关 · ${models}` : models;
+          return `<button type="button" data-action="${action}" data-event-id="${escapeHtml(eventId)}" title="${escapeHtml(label)}">
+            <span><strong>${escapeHtml(label)}</strong><small title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</small></span>
+            <time datetime="${escapeHtml(timestamp)}" title="${escapeHtml(backgroundUsageTime(timestamp))}">${escapeHtml(time)}</time>
+          </button>`;
+        }).join("");
+      }
+
+      function renderAmbientBackground(root, payload) {
+        if (payload?.cachedPreview) return;
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        const popup = root.querySelector("[data-background-ambient]");
+        if (!shelf || !popup) return;
+        const records = ambientBackgroundRecords(payload);
+        ambientRecords = records;
+        const visible = records.length > 0;
+        const signature = backgroundRecordsSignature(records);
+        const previousSignature = shelf.dataset.signature || "";
+        shelf.dataset.visible = String(visible);
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        shelf.dataset.signature = signature;
+        if (!visible) {
+          shelf.hidden = true;
+          if (trace) trace.dataset.pulse = "false";
+          closeAmbientBackground(root);
+          return;
+        }
+        if (ambientBackground) {
+          const body = popup.querySelector("[data-background-ambient-body]");
+          const markup = backgroundPopoverRows(records, "background-ambient-open-record");
+          if (body && ambientBackground.markup !== markup) {
+            const focusId = document.activeElement?.closest?.('[data-action="background-ambient-open-record"]')?.dataset.eventId;
+            body.innerHTML = markup;
+            ambientBackground.markup = markup;
+            if (focusId) Array.from(body.querySelectorAll("[data-event-id]"))
+              .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
+          }
+        }
+        if (signature !== previousSignature || ambientBackground) positionAmbientBackground(root);
+        if (signature !== previousSignature && !document.hidden && trace && !trace.hidden) {
+          trace.dataset.pulse = "true";
+        }
+      }
+
+      function positionAmbientBackground(root) {
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        if (shelf?.dataset.visible !== "true") return;
+        const panel = root.querySelector('[data-panel="request"]');
+        const bounds = panel?.getBoundingClientRect();
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        const available = bounds?.width > 0 && bounds?.height > 0
+          && panel.dataset.awaitingChrome !== "true" && root.dataset.hudReady !== "false";
+        shelf.hidden = !available;
+        if (trace) trace.hidden = !available;
+        if (!available) {
+          if (trace) trace.dataset.pulse = "false";
+          closeAmbientBackground(root);
+          return;
+        }
+        const top = bounds.top >= 42 ? bounds.top - 30 : Math.max(8, Math.min(innerHeight - 30, bounds.bottom + 8));
+        shelf.style.left = `${Math.max(8, Math.min(bounds.right - shelf.offsetWidth - 12, innerWidth - shelf.offsetWidth - 8))}px`;
+        shelf.style.top = `${top}px`;
+        if (trace) {
+          trace.style.left = `${Math.max(8, Math.min(bounds.right - 94, innerWidth - 96))}px`;
+          trace.style.top = `${top - 2}px`;
+        }
+        if (!ambientBackground) return;
+        const popup = root.querySelector("[data-background-ambient]");
+        if (popup) positionBackgroundPopup(popup, shelf.getBoundingClientRect());
+      }
+
+      function closeAmbientBackground(root, restoreFocus = false) {
+        if (!ambientBackground) return false;
+        cancelBackgroundHover();
+        const { anchor, preview } = ambientBackground;
+        ambientBackground = null;
+        const popup = root.querySelector("[data-background-ambient]");
+        const shouldRestoreFocus = restoreFocus && (!preview || popup?.contains(document.activeElement));
+        if (popup) popup.hidden = true;
+        root.querySelectorAll('[data-action="background-usage-open-ambient"]').forEach((button) =>
+          button.setAttribute("aria-expanded", "false"));
+        if (shouldRestoreFocus) anchor.focus({ preventScroll: true });
+        return true;
+      }
+
+      function toggleAmbientBackground(root, anchor, preview = false) {
+        cancelBackgroundHover();
+        if (ambientBackground) {
+          if (preview) return;
+          if (ambientBackground.preview) {
+            ambientBackground.preview = false;
+            root.querySelector("[data-background-ambient-body] [data-event-id]")?.focus({ preventScroll: true });
+            return;
+          }
+          closeAmbientBackground(root);
+          return;
+        }
+        closeSessionBackground(root);
+        const popup = root.querySelector("[data-background-ambient]");
+        if (!ambientRecords.length || !popup) return;
+        ambientBackground = { anchor, preview, markup: "" };
+        anchor.setAttribute("aria-expanded", "true");
+        popup.hidden = false;
+        const body = popup.querySelector("[data-background-ambient-body]");
+        ambientBackground.markup = backgroundPopoverRows(ambientRecords, "background-ambient-open-record");
+        body.innerHTML = ambientBackground.markup;
+        positionAmbientBackground(root);
+        if (!preview) body.querySelector("[data-event-id]")?.focus({ preventScroll: true });
+      }
+
+      function openAmbientBackgroundRecord(root, eventId) {
+        const normalized = String(eventId || "").trim();
+        if (!ambientBackground || !normalized || !ambientRecords.some((record) => String(record?.eventId || "") === normalized)) return;
+        closeAmbientBackground(root, true);
+        if (!submitSettingsCommand({ action: "openBackgroundUsage", eventId: normalized }, "", { quiet: true })) {
+          renderSettingsModal("backgroundUsage", "无法打开所选后台记录。");
+        }
       }
 
       function sessionBackgroundNotification(payload) {
@@ -174,11 +322,54 @@ TEXT = r"""
           && Array.isArray(notification.records) ? notification : null;
       }
 
-      function updateSessionBackgroundTotals(payload) {
-        sessionBackgroundTotals = { sessionId: payload?.sessionId, details: payload?.topDetails };
+      function cancelBackgroundHover() {
+        ctx.lifecycle.clearTimeout(backgroundHoverTimer);
+        ctx.lifecycle.clearTimeout(backgroundLeaveTimer);
+        backgroundHoverTimer = 0;
+        backgroundLeaveTimer = 0;
+      }
+
+      const backgroundSurfaceSelector = '[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]';
+
+      function backgroundPointerOver(root, event) {
+        if (event.pointerType !== "mouse") return;
+        const surface = event.target?.closest?.(backgroundSurfaceSelector);
+        if (!surface || !root.contains(surface) || surface.contains(event.relatedTarget)) return;
+        cancelBackgroundHover();
+        if (!surface.dataset.action) return;
+        if ((sessionBackground && !sessionBackground.preview) || (ambientBackground && !ambientBackground.preview)) return;
+        backgroundHoverTimer = ctx.lifecycle.timeout("background_hover", () => {
+          backgroundHoverTimer = 0;
+          if (surface.dataset.action === "background-usage-open-ambient") toggleAmbientBackground(root, surface, true);
+          else toggleSessionBackground(root, surface, true);
+        }, 220);
+      }
+
+      function backgroundPointerOut(root, event) {
+        if (event.pointerType !== "mouse") return;
+        const surface = event.target?.closest?.(backgroundSurfaceSelector);
+        if (!surface || !root.contains(surface) || surface.contains(event.relatedTarget)) return;
+        if (event.relatedTarget?.closest?.(backgroundSurfaceSelector)) return;
+        cancelBackgroundHover();
+        if (!sessionBackground?.preview && !ambientBackground?.preview) return;
+        backgroundLeaveTimer = ctx.lifecycle.timeout("background_leave", () => {
+          backgroundLeaveTimer = 0;
+          if (sessionBackground?.preview) closeSessionBackground(root);
+          if (ambientBackground?.preview) closeAmbientBackground(root);
+        }, 200);
+      }
+
+      function positionBackgroundPopup(popup, bounds) {
+        popup.style.left = `${Math.max(8, Math.min(bounds.right - popup.offsetWidth, innerWidth - popup.offsetWidth - 8))}px`;
+        const above = Math.max(0, Math.min(innerHeight, bounds.top) - 8);
+        const below = Math.max(0, innerHeight - Math.max(0, bounds.bottom) - 8);
+        const openAbove = above >= Math.min(popup.scrollHeight, 220) || above >= below;
+        popup.style.maxHeight = `${Math.min(280, Math.max(0, (openAbove ? above : below) - 8))}px`;
+        popup.style.top = `${openAbove ? Math.max(8, bounds.top - 8 - popup.offsetHeight) : Math.max(8, bounds.bottom + 8)}px`;
       }
 
       function positionSessionBackground(root) {
+        positionAmbientBackground(root);
         if (!sessionBackground) return;
         const popup = root.querySelector("[data-session-background]");
         if (!popup) {
@@ -188,53 +379,33 @@ TEXT = r"""
         const anchor = sessionBackground.anchor;
         const panel = anchor.closest('[data-panel="request"]');
         const bounds = panel?.getBoundingClientRect();
-        if (!bounds?.width || !bounds.height) {
+        if (!bounds?.width || !bounds.height || (anchor.getClientRects && !anchor.getClientRects().length)) {
           closeSessionBackground(root);
           return;
         }
-        popup.style.left = `${Math.max(8, Math.min(bounds.right - popup.offsetWidth, innerWidth - popup.offsetWidth - 8))}px`;
-        const above = bounds.top - 8;
-        const below = innerHeight - bounds.bottom - 8;
-        const openAbove = above >= Math.min(popup.scrollHeight, 200) || above >= below;
-        popup.style.maxHeight = `${Math.max(0, (openAbove ? above : below) - 8)}px`;
-        popup.style.top = `${openAbove ? Math.max(8, above - popup.offsetHeight) : bounds.bottom + 8}px`;
+        positionBackgroundPopup(popup, bounds);
       }
 
       function closeSessionBackground(root, restoreFocus = false) {
         if (!sessionBackground) return false;
-        const { anchor } = sessionBackground;
+        cancelBackgroundHover();
+        const { anchor, preview } = sessionBackground;
         sessionBackground = null;
         const popup = root.querySelector("[data-session-background]");
+        const shouldRestoreFocus = restoreFocus && (!preview || popup?.contains(document.activeElement));
         if (popup) popup.hidden = true;
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) =>
           button.setAttribute("aria-expanded", "false"));
-        if (restoreFocus) anchor.focus();
+        if (shouldRestoreFocus) anchor.focus({ preventScroll: true });
         return true;
       }
 
-      function syncSessionBackground(root, notification, payload) {
+      function syncSessionBackground(root, notification) {
         const popup = root.querySelector("[data-session-background]");
         if (!popup || !sessionBackground || !notification) return;
         const body = popup.querySelector("[data-session-background-body]");
         const state = sessionBackground;
-        const session = sessionBackgroundTotals?.sessionId === payload?.sessionId
-          ? sessionBackgroundTotals.details || {} : {};
-        const summary = `<div class="codex-usage-hud-session-background-summary"><strong>${escapeHtml(session.sessionCost || "—")}</strong>
-          <span>会话估算</span><span>${escapeHtml(session.sessionTokens || "—")} tokens</span></div>`;
-        const rows = notification.records.map((record) => {
-          const time = backgroundUsageTime(record.lastSeenAt, { compact: true });
-          const models = (Array.isArray(record.models) ? record.models.join(" + ") : "") || "未知模型";
-          const association = record.associationKind === "title_request_and_result" ? " · 生成结果匹配"
-            : ["exact_first_user_message", "title_generation_window", "renderer_git_action"].includes(record.associationKind)
-              ? " · 推定关联" : "";
-          return `<button type="button" data-action="session-background-open-record" data-event-id="${escapeHtml(record.eventId)}">
-            <span><strong>${record.unread ? '<i aria-label="未查看"></i>' : ""}${escapeHtml(record.featureLabel)}</strong>
-              <small>${escapeHtml(time)} · ${escapeHtml(models)} · ${escapeHtml(humanizeTokens(record.totalTokens || 0))} tokens${association}</small></span>
-            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">&gt;</span></span>
-          </button>`;
-        }).join("");
-        const markup = summary + `<div class="codex-usage-hud-session-background-heading">关联后台记录 · ${Number(notification.recordCount).toLocaleString()} 条
-          ${notification.recordCount > notification.records.length ? `<small>最近 ${notification.records.length} 条</small>` : ""}</div>` + rows;
+        const markup = backgroundPopoverRows(notification.records, "session-background-open-record", true);
         if (state.markup !== markup) {
           const focusId = document.activeElement?.closest?.('[data-action="session-background-open-record"]')?.dataset.eventId;
           body.innerHTML = markup;
@@ -247,17 +418,28 @@ TEXT = r"""
         }
       }
 
-      function toggleSessionBackground(root, anchor) {
-        if (closeSessionBackground(root)) return;
+      function toggleSessionBackground(root, anchor, preview = false) {
+        cancelBackgroundHover();
+        if (sessionBackground) {
+          if (preview) return;
+          if (sessionBackground.preview) {
+            sessionBackground.preview = false;
+            root.querySelector("[data-session-background-body] [data-event-id]")?.focus({ preventScroll: true });
+            return;
+          }
+          closeSessionBackground(root);
+          return;
+        }
+        closeAmbientBackground(root);
         const payload = currentPayload();
         const notification = sessionBackgroundNotification(payload);
         const popup = root.querySelector("[data-session-background]");
         if (!notification?.records.length || !popup) return;
-        sessionBackground = { sessionId: notification.sessionId, anchor };
+        sessionBackground = { sessionId: notification.sessionId, anchor, preview };
         anchor.setAttribute("aria-expanded", "true");
         popup.hidden = false;
-        syncSessionBackground(root, notification, payload);
-        popup.querySelector('[data-action="session-background-close"]').focus({ preventScroll: true });
+        syncSessionBackground(root, notification);
+        if (!preview) popup.querySelector("[data-event-id]")?.focus({ preventScroll: true });
       }
 
       function openSessionBackgroundRecord(root, eventId) {
@@ -1336,6 +1518,28 @@ TEXT = r"""
       connectGitMutationCache();
       ctx.lifecycle.listen("background_usage_git", document, "pointerdown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_git", document, "keydown", connectGitMutationCache, true);
+      ctx.lifecycle.listen("background_usage_ambient", document, "animationend", (event) => {
+        if (event.animationName === "codex-usage-hud-background-trace") {
+          const trace = event.target?.closest?.(`#${rootId} [data-background-ambient-trace]`);
+          if (trace) trace.dataset.pulse = "false";
+        }
+        if (event.animationName === "codex-usage-hud-background-breathe") {
+          const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-notification"]`);
+          if (button) button.dataset.active = "false";
+        }
+      });
+      ctx.lifecycle.listen("background_usage_ambient", document, "visibilitychange", () => {
+        if (!document.hidden) return;
+        cancelBackgroundHover();
+        const root = document.getElementById(rootId);
+        root?.querySelectorAll('[data-active="true"][data-action="background-usage-open-notification"]').forEach((button) => {
+          button.dataset.active = "false";
+        });
+        const trace = root?.querySelector("[data-background-ambient-trace]");
+        if (trace) trace.dataset.pulse = "false";
+        if (root && sessionBackground?.preview) closeSessionBackground(root);
+        if (root && ambientBackground?.preview) closeAmbientBackground(root);
+      });
       return true;
     }
 
@@ -1344,6 +1548,10 @@ TEXT = r"""
     }
 
     function dispose() {
+      cancelBackgroundHover();
+      ambientRecords = [];
+      ambientBackground = null;
+      sessionBackground = null;
       unsubscribeGitMutations?.();
       unsubscribeGitMutations = null;
       gitMutationCache = null;
@@ -1361,7 +1569,11 @@ TEXT = r"""
       backgroundUsageFormatCost,
       normalizeBackgroundUsageRange,
       renderBackgroundUsageNotification,
-      updateSessionBackgroundTotals,
+      toggleAmbientBackground,
+      closeAmbientBackground,
+      openAmbientBackgroundRecord,
+      backgroundPointerOver,
+      backgroundPointerOut,
       toggleSessionBackground,
       closeSessionBackground,
       openSessionBackgroundRecord,

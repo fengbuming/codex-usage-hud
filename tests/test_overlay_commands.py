@@ -8,6 +8,7 @@ from codex_usage_hud.overlay_commands import (
     OverlayRuntimeCommandCallbacks,
     activation_context,
     handle_command,
+    handle_commands,
 )
 
 
@@ -128,6 +129,28 @@ def test_missing_thread_is_terminal_and_not_retried() -> None:
     )
     assert not result.ok
     controller.activate_session.assert_called_once()
+
+
+def test_desktop_jump_failure_clears_the_correlated_pending_bubble() -> None:
+    command = {"action": "activateSession", "sessionId": "session-1", "requestId": "jump-1"}
+    controller = SimpleNamespace(activate_session=MagicMock(return_value=_switch_result(
+        ok=False, status="desktop-rpc-unavailable",
+    )))
+    overlay = SimpleNamespace(
+        take_commands=lambda: [command],
+        show_system_notice=MagicMock(),
+        acknowledge_command=MagicMock(),
+    )
+    assert handle_commands(
+        overlay, controller, prepare_window_callback=lambda: (True, "ready", "", 1),
+    ) == 1
+    controller.activate_session.assert_called_once()
+    overlay.show_system_notice.assert_called_once_with(
+        title="会话跳转失败", dismissible=True,
+        message="无法在 Codex Desktop 打开目标会话，请重试。",
+        related_request_id="jump-1",
+    )
+    assert overlay.acknowledge_command.call_args.kwargs["status"] == "rejected"
 
 
 def test_cdp_readiness_retry_stops_at_deadline(monkeypatch) -> None:

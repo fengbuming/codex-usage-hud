@@ -502,6 +502,7 @@ TEXT = r"""
           .map((node) => ({
             rect: footerRectSnapshot(node.getBoundingClientRect()),
             backgroundInfoControl: isBackgroundInfoControl(node),
+            submitControl: isFooterSubmitControl(node),
           }))
           .filter(({ rect }) => (
             rect.width > 0
@@ -518,7 +519,7 @@ TEXT = r"""
             Math.abs(rect.bottom - lowestBottom) <= 14
             || rect.top >= lowestBottom - 40
           ))
-          .map(({ rect, backgroundInfoControl }) => ({ ...rect, backgroundInfoControl }))
+          .map(({ rect, backgroundInfoControl, submitControl }) => ({ ...rect, backgroundInfoControl, submitControl }))
           .sort((left, right) => (left.left - right.left) || (left.top - right.top));
       }
 
@@ -549,6 +550,11 @@ TEXT = r"""
       function isBackgroundInfoControl(node) {
         const identity = footerControlIdentity(node);
         return /(?:background|后台|背景|context|上下文)(?:[\s_-]*(?:usage|information|window|panel|task|info|用量|信息|窗口|任务))?|(?:information|info|信息)(?:[\s_-]*(?:window|panel|窗口))/i.test(identity);
+      }
+
+      function isFooterSubmitControl(node) {
+        return node.getAttribute?.("type") === "submit"
+          || /\b(?:composer[\s_-]+)?(?:send|submit)[\s_-]*(?:message|prompt|button)?\b|\bstop[\s_-]+(?:generating|generation|response|button)\b|发送(?:消息)?|提交(?:消息)?|停止(?:生成|回复)/i.test(footerControlIdentity(node));
       }
 
       function footerProtectedControlRects(composerNode, composer) {
@@ -656,6 +662,7 @@ TEXT = r"""
             ...footerRectSnapshot(rect),
             protectedFooterControl: true,
             backgroundInfoControl: node.getAttribute?.("role") === "img",
+            submitControl: isFooterSubmitControl(node),
           });
         }
         controls.sort((left, right) => (left.left - right.left) || (left.top - right.top));
@@ -680,26 +687,25 @@ TEXT = r"""
             conservative: true,
           };
         };
-        if (!controls.length) {
-          return conservativeFooterSlot();
-        }
-        const rowControls = controls.filter((rect) => (
+        const footerCandidates = controls.filter((rect) => (
           rect.top >= geometryFooterTop - 4
           && rect.bottom <= Math.min(innerHeight, composer.bottom + 8)
         ));
-        const rowTop = rowControls.length
-          ? Math.min(...rowControls.map((rect) => rect.top))
-          : Math.max(composer.top, composer.bottom - 36);
-        const rowBottom = rowControls.length
-          ? Math.max(...rowControls.map((rect) => rect.bottom))
-          : Math.min(composer.bottom, rowTop + 28);
-        const safeRowTop = Number.isFinite(rowTop) ? rowTop : Math.max(composer.top, composer.bottom - 36);
-        const safeRowBottom = Number.isFinite(rowBottom) ? rowBottom : Math.min(composer.bottom, safeRowTop + 28);
+        if (!footerCandidates.length) return conservativeFooterSlot();
+        // The footer band can also contain inline attachment and editor
+        // controls. Use one row's center, even when those sit just above it.
+        const centerY = (rect) => (rect.top + rect.bottom) / 2;
+        const lowestCenter = Math.max(...footerCandidates.map(centerY));
+        const rowControls = footerCandidates.filter((rect) => lowestCenter - centerY(rect) <= 12);
+        const reference = rowControls.findLast((rect) => rect.submitControl)
+          || rowControls.findLast((rect) => lowestCenter - centerY(rect) <= 4);
+        const rowCenter = centerY(reference);
+        const rowHeight = Math.max(28, reference.height);
         const start = composer.left + 8;
         const end = composer.right - 8;
         const padding = 8;
         const blockers = [];
-        for (const rect of controls) {
+        for (const rect of rowControls) {
           // Keep one equal breathing room on both sides of every native
           // footer control. Sixteen CSS pixels is enough to clear the icon
           // hitbox while keeping the left permission/mode gap compact.
@@ -749,9 +755,9 @@ TEXT = r"""
           width: best.width,
           fitsMinWidth: best.width >= minWidth,
           hasBackgroundInfoControl: controls.some((rect) => rect.backgroundInfoControl === true),
-          rowTop: safeRowTop,
-          rowBottom: safeRowBottom,
-          rowHeight: Math.max(1, safeRowBottom - safeRowTop),
+          rowTop: rowCenter - rowHeight / 2,
+          rowBottom: rowCenter + rowHeight / 2,
+          rowHeight,
         };
       }
 
@@ -822,7 +828,7 @@ TEXT = r"""
           : Math.max(1, rowBottom - rowTop);
         const top = height > PANEL.request.collapsedHeight
           ? clamp(rowBottom - height, 8, Math.max(8, innerHeight - height - 8))
-          : clamp(rowTop + ((rowHeight - height) / 2) + 1, 8, Math.max(8, innerHeight - height - 8));
+          : clamp(rowTop + ((rowHeight - height) / 2), 8, Math.max(8, innerHeight - height - 8));
         return {
           left,
           top,

@@ -1,6 +1,9 @@
 """Execute gateway menu/resume/exit code without a real Codex process."""
 
+import json
 import subprocess
+
+import pytest
 
 from codex_usage_hud.renderer_assets.settings_shell import TEXT
 
@@ -46,7 +49,9 @@ const state={targetProvider:'beta',activeProvider:'alpha',activeSessionId:'sourc
 const codexProviderMigrateDialogState=state,sessionTransferState={};
 const calls=[];let release, bindingFails=false, navigation=0;
 const tick=()=>new Promise(setImmediate);
-function hudSettingsFromPayload(){return {provider_gateway:{active:true},provider_registry:{beta:{hasApiKey:true}}};}
+function hudSettingsFromPayload(){return {provider_gateway:{active:true},provider_registry:{
+  legacy:{configured:true},beta:{hasApiKey:true,configured:true},
+}};}
 function renderCodexProviderMigrateDialog(){}
 function renderSessionTransferDialog(){}
 function closeCodexProviderMigrateDialog(){calls.push('closed');}
@@ -62,7 +67,7 @@ function codexWaitForSidebarActive(){return Promise.resolve(true);}
   assert.equal(fork.params.modelProvider,'legacy');assert.equal(fork.params.config.model_provider,'legacy');
   assert.equal(calls.filter(x=>x.method==='thread/fork').length,1);
   const bind=calls.find(x=>x.action==='providerBindSession');
-  assert.deepEqual(bind,{action:'providerBindSession',provider:'beta',sessionId:'copy',copiedFrom:'source'});
+  assert.deepEqual(bind,{action:'providerBindSession',provider:'beta',sessionId:'copy',copiedFrom:'source',sourceProvider:'alpha'});
   assert.equal(navigation,0);assert(!calls.some(x=>x.method==='thread/name/set'));
   release({});await tick();
   assert(calls.some(x=>x.action==='providerSetDefault'&&x.provider==='beta'));
@@ -71,6 +76,109 @@ function codexWaitForSidebarActive(){return Promise.resolve(true);}
   bindingFails=true;calls.length=0;startCodexProviderMigrate();await tick();
   assert.equal(navigation,1);assert.equal(state.result.ok,false);assert.match(state.result.error,/bind failed/);
   assert(!calls.some(x=>x.action==='providerSetDefault'));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+''')
+
+
+@pytest.mark.parametrize(
+    ("reported_provider", "configured", "fork_error", "native_providers", "succeeds"),
+    [
+        ("codex_hud", False, "", ["codex_hud"], True),
+        ("binzzz", False, "", ["codex_hud"], True),
+        ("", False, "", ["codex_hud"], True),
+        (
+            "binzzz", True, "failed to load configuration: Model provider `binzzz` not found",
+            ["binzzz", "codex_hud"], True,
+        ),
+        ("binzzz", True, "Model provider `other` not found", ["binzzz"], False),
+        ("binzzz", True, "timeout", ["binzzz"], False),
+    ],
+    ids=[
+        "gateway-thread-with-deleted-upstream",
+        "legacy-thread-with-deleted-provider",
+        "source-read-fails",
+        "stale-configured-provider",
+        "unrelated-provider-error",
+        "ambiguous-fork-result",
+    ],
+)
+def test_copy_uses_gateway_identity_for_deleted_provider(
+    reported_provider, configured, fork_error, native_providers, succeeds,
+):
+    start = TEXT.index("      function startCodexProviderMigrate()")
+    end = TEXT.index("      function bindCodexProviderMigrateDialogClicks(", start)
+    scenario = json.dumps([reported_provider, configured, fork_error, native_providers, succeeds])
+    setup = f"const [reportedProvider, configured, forkError, nativeProviders, succeeds] = {scenario};\n"
+    run_js(setup + r'''
+const assert=require('node:assert/strict');
+const state={targetProvider:'beta',activeProvider:'binzzz',activeSessionId:'source',layer:{}};
+const codexProviderMigrateDialogState=state,sessionTransferState={};
+const calls=[];
+function hudSettingsFromPayload(){
+  return {
+    provider_gateway:{active:true,provider_id:'codex_hud'},
+    provider_registry:{binzzz:{configured},beta:{hasApiKey:true,configured:true}},
+  };
+}
+function renderCodexProviderMigrateDialog(){}
+function renderSessionTransferDialog(){}
+function closeCodexProviderMigrateDialog(){}
+async function codexBridgeRequest(method,params){
+  calls.push({method,params});
+  if(method==='thread/read') {
+    return reportedProvider
+      ? {result:{thread:{modelProvider:reportedProvider}}}
+      : {error:{message:'Model provider `binzzz` not found'}};
+  }
+  if(method==='thread/fork') {
+    if(params.modelProvider==='binzzz') return {error:{message:forkError}};
+    return {result:{thread:{id:'copy',modelProvider:'codex_hud'}}};
+  }
+  return {result:{}};
+}
+function codexGatewayCommand(command){calls.push(command);return Promise.resolve({});}
+function codexSourceSessionTitle(){return Promise.resolve('Original');}
+function codexNavigateToThread(){calls.push('navigate');return Promise.resolve(true);}
+function codexWaitForSidebarActive(){return Promise.resolve(true);}
+''' + TEXT[start:end] + r'''
+(async()=>{
+  startCodexProviderMigrate();
+  await new Promise(setImmediate);
+  const forks=calls.filter(x=>x.method==='thread/fork');
+  assert.deepEqual(forks.map(x=>x.params.modelProvider),nativeProviders);
+  assert.deepEqual(forks.map(x=>x.params.config.model_provider),nativeProviders);
+  assert(forks.every(x=>x.params.threadId==='source'));
+  assert.equal(state.result.ok,succeeds);
+  assert.equal(state.busy,false);
+  if(succeeds) {
+    assert.deepEqual(calls.find(x=>x.action==='providerBindSession'),{
+      action:'providerBindSession',provider:'beta',sessionId:'copy',copiedFrom:'source',sourceProvider:'binzzz',
+    });
+    assert(calls.includes('navigate'));
+  } else {
+    assert.equal(state.result.error,forkError);
+    assert(!calls.some(x=>x.action==='providerBindSession'));
+    assert(!calls.includes('navigate'));
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+''')
+
+
+def test_codex_bridge_uses_live_app_server_manager_before_legacy_preload_rpc():
+    start = TEXT.index("      function codexBridgeRequestFallback(")
+    end = TEXT.index("      function openCodexProviderMigrateDialog(", start)
+    run_js(r'''
+const assert=require('node:assert/strict');
+let legacyCalls=0,managerCalls=[];
+const window={electronBridge:{sendMessageFromView(){legacyCalls++;throw new Error('mcp-request not implemented');}},
+  addEventListener(){},removeEventListener(){},setTimeout(){return 1;},clearTimeout(){}};
+async function resolveCodexProviderRuntime(){return {manager:{async sendRequest(method,params){managerCalls.push({method,params});return {thread:{id:'source',modelProvider:'alpha'}};}}};}
+''' + TEXT[start:end] + r'''
+(async()=>{
+ const response=await codexBridgeRequest('thread/read',{threadId:'source'});
+ assert.equal(response.result.thread.modelProvider,'alpha');
+ assert.equal(legacyCalls,0);
+ assert.deepEqual(managerCalls,[{method:'thread/read',params:{threadId:'source'}}]);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 ''')
 

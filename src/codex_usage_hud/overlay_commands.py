@@ -361,13 +361,17 @@ def _route_work_overlay_command(
     )
     _publish_work_overlay_command_event(runtime_events, command, result, activation_context=activation_meta, clock=clock)
     is_cli = _is_cli_client_kind(command.get("clientKind")) or _is_cli_client_kind(command.get("source"))
-    if is_cli and result is not None and not result.ok:
+    if result is not None and not result.ok:
         show_notice = getattr(work_overlay, "show_system_notice", None)
         if callable(show_notice):
-            show_notice(title="CLI 会话跳转", dismissible=True,
-                        message=result.message or "未能定位此 CLI 的终端。",
+            desktop_message = (
+                "Codex Desktop 找不到该会话。" if result.status == "thread-not-owned"
+                else "无法在 Codex Desktop 打开目标会话，请重试。"
+            )
+            show_notice(title="CLI 会话跳转" if is_cli else "会话跳转失败", dismissible=True,
+                        message=(result.message or "未能定位此 CLI 的终端。") if is_cli else desktop_message,
                         related_request_id=str(command.get("requestId") or ""))
-    elif is_cli and result is not None and result.ok:
+    elif result is not None and result.ok:
         notice = getattr(work_overlay, "_system_notice", None)
         if isinstance(notice, Mapping) and notice.get("relatedRequestId"):
             clear_notice = getattr(work_overlay, "clear_system_notice", None)

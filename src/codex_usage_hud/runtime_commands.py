@@ -2606,8 +2606,12 @@ def _handle_renderer_settings_command(
             current = session_provider(str(command.get("sessionId") or ""))
             if current:
                 return {"providerId": current, "gateway": True}
-        return select_provider(provider, thread_id=str(command.get("sessionId") or ""),
-                               copied_from=str(command.get("copiedFrom") or ""))
+        return select_provider(
+            provider,
+            thread_id=str(command.get("sessionId") or ""),
+            copied_from=str(command.get("copiedFrom") or ""),
+            source_provider_hint=str(command.get("sourceProvider") or ""),
+        )
 
     from .provider_gateway import validate_exit
 

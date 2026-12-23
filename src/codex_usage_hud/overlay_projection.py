@@ -151,13 +151,6 @@ def background_usage_to_work_item(
     )
 
 
-def append_background_usage(
-    session_items: Sequence[WorkStatusItem],
-    background_items: Sequence[WorkStatusItem],
-) -> list[WorkStatusItem]:
-    return [*session_items, *background_items]
-
-
 def command_matches_item(
     command: Mapping[str, object], item: Mapping[str, object]
 ) -> bool:

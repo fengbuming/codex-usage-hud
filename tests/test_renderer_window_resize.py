@@ -4,10 +4,86 @@ import subprocess
 
 import pytest
 
+from codex_usage_hud.renderer_assets.active_session import TEXT as ACTIVE_SESSION
 from codex_usage_hud.renderer_assets.kernel import TEXT as KERNEL
 from codex_usage_hud.renderer_assets.layout_anchors import TEXT as ANCHORS
 from codex_usage_hud.renderer_assets.layout_observers import TEXT as OBSERVERS
 from codex_usage_hud.renderer_assets.router import TEXT as ROUTER
+
+
+def test_narrow_composer_footer_keeps_request_hud_aligned_while_typing() -> None:
+    geometry = ANCHORS[ANCHORS.index("      function footerControlRects"):
+                       ANCHORS.index("      function manualTopRect")]
+    helpers = ANCHORS[ANCHORS.index("      function minWidthFor"):
+                      ANCHORS.index("      function desiredWidth")]
+    normalize_thread = ACTIVE_SESSION[ACTIVE_SESSION.index("      function normalizeThreadId"):
+                                      ACTIVE_SESSION.index("      function activeSessionIdIsProvisional")]
+    identify_switch = ROUTER[ROUTER.index("  function layoutConversationChanged"):
+                             ROUTER.index("  window.__codexUsageHudUpdate =")]
+    switch_layout = ROUTER[ROUTER.index("    if (hasSessionPayload && wasReady && layoutConversationChanged"):
+                           ROUTER.index("    scheduleStaleGuard(nextPayload);")]
+    script = r"""
+const assert = require('node:assert/strict');
+const rootId = 'hud', visible = node => Boolean(node);
+const innerWidth = 1225, innerHeight = 749;
+const normalize = value => String(value || '').trim();
+const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+const PANEL = {request: {collapsedHeight:32, minCollapsedWidth:120, minExpandedWidth:220}};
+const rect = (left, top, width, height) =>
+  ({left, top, width, height, right:left + width, bottom:top + height});
+const button = (label, bounds, role = 'button') => ({
+  getBoundingClientRect: () => bounds, closest: () => null,
+  getAttribute: key => key === 'aria-label' ? label : key === 'role' ? role : null,
+  matches: selector => role === 'img' && selector.includes("[role='img']"),
+});
+const plus = button('添加附件', rect(315, 697, 28, 28));
+const permission = button('完全访问', rect(347, 697, 66, 28));
+const ring = button('上下文用量', rect(678, 704, 14, 14), 'img');
+const model = button('6.2 Sol 高', rect(699, 700, 66, 22));
+const send = button('发送消息', rect(778, 697, 28, 28));
+const editorActionRect = rect(502, 664, 40, 22);
+const editorAction = button('编辑附件', editorActionRect);
+const footer = [plus, permission, model, send];
+const composer = {
+  getBoundingClientRect: () => composerRect,
+  querySelectorAll: () => [editorAction, ...footer],
+  contains: node => footer.includes(node) || node === editorAction,
+};
+let composerRect = rect(307, 505, 507, 228);
+const composerElement = () => composer;
+const document = {querySelectorAll: () => [editorAction, ...footer, ring]};
+""" + helpers + geometry + normalize_thread + identify_switch + r"""
+const initial = requestAnchor(32);
+assert.equal(initial.source, 'footer-gap');
+assert.equal(initial.top + 16, 711);
+assert.equal(initial.left, permission.getBoundingClientRect().right + 16);
+assert.equal(initial.left + initial.width, ring.getBoundingClientRect().left - 16);
+let manual = manualPatchFor('request', initial.left, initial.top + 3, initial.width, initial, {manual:true});
+
+const previousPayload = {sessionId:'chat-a', rendererSessionId:'local:chat-a'};
+const hasSessionPayload = true, wasReady = true;
+const invalidateHeaderAnchor = () => {}, invalidateComposerAnchor = () => {};
+const scheduleForPanels = () => {}, syncPositionSettled = () => {};
+const clearSessionManualGeometry = () => { manual = null; };
+function applyLayout(nextPayload) {
+""" + switch_layout + r"""
+}
+// Growing the editor brings an attachment control into the footer search band.
+composerRect = rect(307, 476, 507, 257);
+editorActionRect.top = 677; editorActionRect.bottom = 699;
+applyLayout({sessionId:'chat-a', rendererSessionId:'chat-a', selectionSeq:2});
+const afterInput = requestAnchor(32);
+assert.equal(afterInput.top, initial.top);
+assert.equal(afterInput.width, initial.width);
+assert.equal(manualRequestRect(manual, afterInput, false, 32).top, initial.top + 3);
+applyLayout({sessionId:'chat-b', rendererSessionId:'local:chat-b'});
+assert.equal(manual,null);
+"""
+    result = subprocess.run(
+        ["node", "--input-type=commonjs", "-"],
+        input=script, text=True, encoding="utf-8", capture_output=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("manual", [False, True], ids=["automatic", "manual"])
@@ -247,9 +323,12 @@ composerRect.right = 800;
 resizeObserver.callback();
 assert.equal(scheduled.length, 2);
 const afterWidthChange = scheduled.length;
-composerRect.bottom = 760;
+composerRect.top = 614; // editor expands upward while the footer stays put
 resizeObserver.callback();
 assert.equal(scheduled.length, afterWidthChange);
+composerRect.bottom = 760;
+resizeObserver.callback();
+assert.deepEqual(scheduled.slice(afterWidthChange), [['schedule', ['request']]]);
 
 // The divider can translate a fixed-width composer without changing its size,
 // so ResizeObserver has no reason to fire. Pointer tracking still reflows it.

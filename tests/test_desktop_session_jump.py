@@ -92,7 +92,8 @@ def test_navigation_script_uses_electron_bridge_and_local_host() -> None:
 
 
 @pytest.mark.parametrize("mode, verified", [
-    ("composer", True), ("sidebar", True), ("wrong-composer", False), ("hud-composer", False),
+    ("composer", True), ("sidebar", True), ("wrong-composer", False),
+    ("hud-composer", False), ("hidden-composer", False),
 ])
 def test_navigation_verifies_exact_composer_without_sidebar(mode, verified) -> None:
     navigation = _navigation_script(
@@ -102,6 +103,7 @@ def test_navigation_verifies_exact_composer_without_sidebar(mode, verified) -> N
 const listeners = new Set();
 let composerId = 'old-session', active = false;
 const composer = {closest() { return mode === 'hud-composer' ? {} : null; },
+  checkVisibility() { return mode !== 'hidden-composer'; },
   getAttribute() { return composerId; }};
 const row = {getAttribute(name) { return name === 'aria-current' && active ? 'page' : null; }};
 global.document = {documentElement: {}, querySelectorAll(selector) {

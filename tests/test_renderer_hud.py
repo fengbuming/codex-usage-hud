@@ -727,7 +727,7 @@ class RendererHudPayloadTests(unittest.TestCase):
         self.assertIn("Math.round(composer?.right ?? -1)", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("window[resizeObserverName].observe(headerNode)", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("window[resizeObserverName].observe(composerNode)", renderer_hud.RENDERER_HUD_SCRIPT)
-        self.assertIn("if (next === signature) return;", renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn('if (footerMoved) scheduleForPanels(["request"]);', renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn('window[resizeObserverName] = { disconnect() {} };', renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("function startBootstrapObserver()", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("window[bootstrapObserverName].observe(document.body", renderer_hud.RENDERER_HUD_SCRIPT)
@@ -742,7 +742,10 @@ class RendererHudPayloadTests(unittest.TestCase):
         self.assertIn('"currentSession" in domains && "budget" in domains', renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("const renderedDomains = root === previousRoot ? domains : retainedDomains;", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("applyPayloadDomains(root, nextPayload, renderedDomains);", renderer_hud.RENDERER_HUD_SCRIPT)
-        self.assertIn('if ("sessionSwitch" in domains && wasReady)', renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn(
+            "hasSessionPayload && wasReady && layoutConversationChanged(previousPayload, nextPayload)",
+            renderer_hud.RENDERER_HUD_SCRIPT,
+        )
         self.assertIn("invalidateHeaderAnchor();", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("invalidateComposerAnchor();", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn(
@@ -1742,7 +1745,9 @@ assert.equal(pending.isNew, false);
         self.assertIn("policy && !disabled", script)
         self.assertIn("data-background-usage-detail-loaded", script)
         self.assertIn('data-action="background-usage-open-notification"', script)
-        self.assertIn("backgroundUsageNotificationCount", script)
+        self.assertNotIn("backgroundUsageNotificationCount", script)
+        self.assertIn("codex-usage-hud-background-orbit", script)
+        self.assertIn('data-action="background-usage-open-ambient"', script)
         self.assertIn("codex-usage-hud-background-unread-dot", script)
         self.assertIn('{ markViewed: true }', script)
         self.assertIn("markViewed: markViewed === true", script)
@@ -1838,11 +1843,14 @@ assert.equal(pending.isNew, false);
             "backgroundUsageDomain.openSessionBackgroundRecord(root, action.dataset.eventId)",
             open_click_contract,
         )
-        rows_start = script.index("function syncSessionBackground")
-        rows_end = script.index("function toggleSessionBackground", rows_start)
+        rows_start = script.index("function backgroundPopoverRows")
+        rows_end = script.index("function renderAmbientBackground", rows_start)
         rows = script[rows_start:rows_end]
-        self.assertIn('data-action="session-background-open-record"', rows)
-        self.assertIn('<span aria-hidden="true">&gt;</span>', rows)
+        self.assertIn('backgroundPopoverRows(notification.records, "session-background-open-record", true)', script)
+        self.assertIn('<time datetime=', rows)
+        self.assertNotIn("estimatedCostUsd", rows)
+        self.assertNotIn("session-background-close", script)
+        self.assertNotIn("background-ambient-close", script)
         self.assertNotIn('aria-expanded=', rows)
         self.assertNotIn("codex-usage-hud-session-background-detail", script)
 

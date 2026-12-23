@@ -86,6 +86,40 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertEqual(payload["custom"]["apiKey"], "")
         self.assertTrue(payload["custom"]["requiresOpenaiAuth"])
 
+    def test_provider_payload_distinguishes_configured_and_history_only_entries(self) -> None:
+        config_text = (
+            'model_provider = "custom"\n'
+            "[model_providers.custom]\n"
+            'base_url = "https://api.example/v1"\n'
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "config.toml"
+            config_path.write_text(config_text, encoding="utf-8")
+            sessions = root / "sessions"
+            sessions.mkdir()
+            (sessions / "old.jsonl").write_text(
+                json.dumps({
+                    "type": "session_meta",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "payload": {"id": "old", "model_provider": "binzzz"},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            registry = discover_provider_registry(
+                user_config=UserConfig.defaults(),
+                config_path=config_path,
+                sessions_root=sessions,
+                include_history=True,
+            )
+            payload = _provider_registry_payload(
+                SimpleNamespace(provider_registry=registry)
+            )
+
+        self.assertTrue(payload["custom"]["configured"])
+        self.assertFalse(payload["binzzz"]["configured"])
+        self.assertTrue(payload["binzzz"]["historicalOnly"])
+
     def test_registry_exposes_requires_openai_auth_per_definition(self) -> None:
         config_text = (
             'model_provider = "custom"\n'

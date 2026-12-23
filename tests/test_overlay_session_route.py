@@ -2,6 +2,8 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from codex_usage_hud import overlay_commands
 from codex_usage_hud.platforms.desktop_thread_navigator import _navigation_script
 from codex_usage_hud.platforms.session_switch import (
@@ -52,7 +54,8 @@ def test_standalone_cold_start_preserves_debugger_flag_and_port(monkeypatch) -> 
     launch.assert_called_once_with(debugger=True, cdp_port=50697)
 
 
-def test_navigation_verifies_async_active_id_and_releases_observer(tmp_path) -> None:
+@pytest.mark.parametrize("transport", ["legacy", "native", "native-missing"])
+def test_navigation_verifies_async_active_id_and_releases_observer(tmp_path, transport) -> None:
     script = _navigation_script(SESSION_ID, ["/local/"],
                                 preflight_timeout_ms=500, verify_timeout_ms=500)
     harness = r'''
@@ -60,7 +63,43 @@ const assert = require('node:assert/strict');
 const listeners = new Set(), timers = new Set();
 let active = false, observer, disconnected = 0, opened = 0;
 const row = {getAttribute: key => key === 'data-app-action-sidebar-thread-active' ? String(active) : ''};
-const document = {documentElement: {}, querySelectorAll: () => [row]};
+const scope = {node: {}, query() {}, get() {}, set() {}};
+const document = {
+  documentElement: {},
+  getElementById: () => ({__reactContainer$test: {stateNode: {current: {memoizedProps: {value: scope}}}}}),
+  querySelectorAll: selector => selector.startsWith('[data-app-action-sidebar-thread-id=') ? [row] : [],
+};
+let nativeReads = 0;
+const manager = { async sendRequest(method, params) {
+  nativeReads++;
+  assert.equal(method, 'thread/read');
+  if (transport === 'native-missing') throw new Error('thread not loaded: ' + params.threadId);
+  return {thread: {id: params.threadId}};
+}};
+function managerForHost(liveScope, host) {
+  if (liveScope !== scope || host !== 'local') throw Error('AppServerManager RPC is unavailable for hostId: ' + host);
+  return manager;
+}
+const originalQuery = document.querySelectorAll;
+document.querySelectorAll = selector => selector === 'link[href], script[src]'
+  ? [{href: 'app://-/assets/123.current.js'}] : originalQuery(selector);
+function activateRoute(message) {
+  opened++;
+  assert.equal(message.path, `/local/${expectedId}?hostId=local`);
+  setTimeout(() => {observer.callback(); assert.equal(disconnected, 0);}, 1);
+  setTimeout(() => {active = true; observer.callback();}, 5);
+}
+const dispatcher = {
+  handlers: {'navigate-to-route': new Set([activateRoute])},
+  dispatchHostMessage(message) {
+    assert.equal(message.type, 'navigate-to-route');
+    activateRoute(message);
+  },
+};
+const importModule = async () => ({__webpack_require__: {c: {
+  manager: {exports: {managerForHost}},
+  navigation: {exports: {dispatcher}},
+}}});
 class MutationObserver {
   constructor(callback) {this.callback = callback; observer = this;}
   observe() {}
@@ -73,24 +112,29 @@ const window = {
   clearTimeout(timer) {timers.delete(timer); clearTimeout(timer);},
   electronBridge: {async sendMessageFromView(message) {
     if (message.type === 'mcp-request') {
+      if (transport !== 'legacy') throw new Error('"mcp-request" is not implemented in Electron.');
       queueMicrotask(() => listeners.forEach(fn => fn({data: {
         type: 'mcp-response', hostId: 'local',
         message: {id: message.request.id, result: {thread: {id: message.request.params.threadId}}},
       }})));
     } else {
-      opened++;
-      setTimeout(() => {observer.callback(); assert.equal(disconnected, 0);}, 1);
-      setTimeout(() => {active = true; observer.callback();}, 5);
+      assert.equal(transport, 'legacy');
+      assert.equal(message.type, 'open-in-main-window');
+      activateRoute(message);
     }
   }},
 };
 '''
     path = tmp_path / "route-observer.js"
-    path.write_text(harness + "\nconst navigation = " + script + r''';
+    path.write_text(f"const transport = {transport!r}, expectedId = {SESSION_ID!r};\n" + harness + "\nconst navigation = "
+                    + script.replace("await import(href)", "await importModule(href)") + r''';
 navigation.then(report => {
-  assert.equal(report.verified, true);
-  assert.equal(opened, 1);
-  assert.equal(disconnected, 1);
+  const missing = transport === 'native-missing';
+  assert.equal(report.verified, !missing, JSON.stringify(report));
+  assert.equal(report.error, missing ? 'thread-not-owned' : '');
+  assert.equal(opened, missing ? 0 : 1);
+  assert.equal(disconnected, missing ? 0 : 1);
+  assert.equal(nativeReads, transport === 'legacy' ? 0 : 1);
   assert.equal(listeners.size, 0);
   assert.equal(timers.size, 0);
 }).catch(error => {console.error(error); process.exitCode = 1;});

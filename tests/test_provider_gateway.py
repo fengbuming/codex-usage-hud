@@ -221,6 +221,22 @@ def test_old_sessions_use_original_and_copy_uses_target_without_rewriting_source
         assert db.execute("SELECT model_provider FROM threads WHERE id = ?", (A,)).fetchone()[0] == "alpha"
 
 
+def test_copy_can_bind_deleted_source_from_renderer_hint(active, monkeypatch):
+    path, _, _ = active
+    monkeypatch.setattr(gateway, "_historical_provider", lambda *_args, **_kwargs: "")
+    gateway.select_provider(
+        "beta",
+        config_path=path,
+        thread_id=B,
+        copied_from=A,
+        source_provider_hint="binzzz",
+    )
+    with sqlite3.connect(path.parent / "hud-provider-sessions.sqlite") as db:
+        assert db.execute(
+            "SELECT source_provider FROM copies WHERE id = ?", (B,)
+        ).fetchone()[0] == "binzzz"
+
+
 def test_concurrent_first_requests_and_later_default_change_keep_one_binding(active):
     path, _, _ = active
     with ThreadPoolExecutor(max_workers=6) as pool:

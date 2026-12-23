@@ -2,16 +2,13 @@
 
 Codex Desktop keeps its own local thread catalog, but the sidebar only renders
 a small window of it.  Clicking sidebar rows therefore cannot reach an old
-thread.  This adapter instead sends the same ``electronBridge`` message the
-product already uses for its Desktop-owned lifecycle
-(:mod:`codex_usage_hud.platforms.codex_desktop_threads`) and asks the main
-process to navigate to ``/local/<threadId>`` directly.
+thread. This adapter asks Desktop to navigate to ``/local/<threadId>`` directly.
 
 The flow is deliberately:
 
 1. ``thread/read`` preflight — proves Desktop still owns the rollout.  Without
    it an unknown id navigates to a blank conversation instead of failing.
-2. ``open-in-main-window`` with the route path.
+2. Dispatch the native route through the live renderer or legacy Electron bridge.
 3. Verification against the conversation composer's exact thread identity or
    the sidebar's active row. Archived threads may have no sidebar row.
 """
@@ -23,6 +20,7 @@ from dataclasses import dataclass
 import json
 import uuid
 
+from ..renderer_assets.desktop_rpc import TEXT as DESKTOP_RPC
 from .cdp_probe import (
     cdp_enabled_from_env,
     cdp_port_from_env,
@@ -79,6 +77,20 @@ def _navigation_script(
     return {{ ok: false, threadId: input.threadId, error: "desktop-bridge-unavailable" }};
   }}
   const send = bridge.sendMessageFromView.bind(bridge);
+{DESKTOP_RPC}
+  const withDeadline = async (operation, timeoutMs) => {{
+    let timer;
+    try {{
+      return await Promise.race([
+        operation(),
+        new Promise((_, reject) => {{
+          timer = window.setTimeout(() => reject(new Error("desktop-response-timeout")), timeoutMs);
+        }}),
+      ]);
+    }} finally {{
+      window.clearTimeout(timer);
+    }}
+  }};
   const pending = new Map();
   const messageText = (value) => {{
     if (typeof value === "string") return value;
@@ -105,7 +117,7 @@ def _navigation_script(
       if (pending.delete(id)) resolve({{ ok: false, error: "desktop-response-timeout" }});
     }}, timeoutMs);
     pending.set(id, {{ resolve, timer }});
-    Promise.resolve(send({{
+    Promise.resolve().then(() => send({{
       type: "mcp-request",
       hostId: "local",
       request: {{ id, method, params }},
@@ -121,6 +133,35 @@ def _navigation_script(
       resolve({{ ok: false, error: `desktop-send-failed: ${{String(error)}}` }});
     }});
   }});
+  let routeDispatcher;
+  const readThread = async () => {{
+    const params = {{ threadId: input.threadId, includeTurns: false }};
+    const legacy = await request("thread/read", params, preflightTimeoutMs);
+    if (!/mcp-request.*not implemented in Electron/i.test(legacy.error || "")) return legacy;
+    // Recent Desktop builds route RPC through the renderer's live manager.
+    let manager;
+    try {{
+      ({{ manager, routeDispatcher }} = await withDeadline(
+        () => resolveCodexProviderRuntime({{ requireProviderControls: false }}),
+        preflightTimeoutMs,
+      ));
+    }} catch (error) {{
+      return {{ ok: false, error: "desktop-rpc-unavailable", detail: String(error) }};
+    }}
+    try {{
+      const result = await withDeadline(
+        () => manager.sendRequest("thread/read", params),
+        preflightTimeoutMs,
+      );
+      return {{ ok: true, result }};
+    }} catch (error) {{
+      const detail = messageText(error) || String(error);
+      return {{ ok: false, error: /thread not (?:loaded|found)|no (?:such )?thread/i.test(detail)
+        ? "thread-not-owned" : "desktop-rpc-read-failed", detail }};
+    }}
+  }};
+  const isHidden = (node) => node.closest?.("#codex-usage-hud-root, [hidden], [inert], [aria-hidden='true']");
+  const isVisible = (node) => node.checkVisibility?.({{ opacityProperty: true, visibilityProperty: true }}) ?? true;
   const rowIsActive = (row) => (
     row.getAttribute("data-app-action-sidebar-thread-active") === "true"
     || row.getAttribute("aria-current") === "page"
@@ -130,18 +171,20 @@ def _navigation_script(
   const activeRowFor = (hostId) => {{
     if (hostId === "local") {{
       const composers = document.querySelectorAll("[data-above-composer-conversation-id]");
+      const visibleIds = new Set();
       for (const composer of composers) {{
-        if (composer.closest?.("#codex-usage-hud-root")) continue;
-        if (composer.getAttribute("data-above-composer-conversation-id") === input.threadId) {{
-          return true;
-        }}
+        if (isHidden(composer)) continue;
+        const box = composer.closest?.("[data-codex-composer-root]") || composer;
+        const id = composer.getAttribute("data-above-composer-conversation-id");
+        if (id && isVisible(box)) visibleIds.add(id);
       }}
+      if (visibleIds.size) return visibleIds.size === 1 && visibleIds.has(input.threadId);
     }}
     const rows = document.querySelectorAll(
       `[data-app-action-sidebar-thread-id="${{hostId}}:${{input.threadId}}"]`
     );
     for (const row of rows) {{
-      if (rowIsActive(row)) return true;
+      if (!isHidden(row) && isVisible(row) && rowIsActive(row)) return true;
     }}
     return false;
   }};
@@ -158,26 +201,23 @@ def _navigation_script(
     const timer = window.setTimeout(() => finish(activeRowFor(hostId)), verifyTimeoutMs);
     observer.observe(document.documentElement, {{
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ['data-above-composer-conversation-id', 'data-app-action-sidebar-thread-active', 'aria-current', 'aria-selected'],
+      attributeFilter: ['data-above-composer-conversation-id', 'data-app-action-sidebar-thread-active',
+        'aria-current', 'aria-selected', 'aria-hidden', 'hidden', 'inert', 'class', 'style'],
     }});
     if (activeRowFor(hostId)) finish(true);
   }});
   try {{
     // 1. Prove Desktop still owns this rollout.  Navigating to an id it has
     // never loaded lands on a blank conversation instead of erroring.
-    const read = await request(
-      "thread/read",
-      {{ threadId: input.threadId, includeTurns: false }},
-      preflightTimeoutMs,
-    );
+    const read = await readThread();
     if (!read.ok) {{
       return {{
         ok: false,
         threadId: input.threadId,
         verified: false,
-        error: /desktop-response-timeout|desktop-send-failed/.test(read.error)
+        error: read.detail ? read.error : /desktop-response-timeout|desktop-send-failed/.test(read.error)
           ? "desktop-response-timeout" : "thread-not-owned",
-        detail: read.error,
+        detail: read.detail || read.error,
       }};
     }}
     const thread = read.result?.thread;
@@ -198,11 +238,14 @@ def _navigation_script(
       const path = `${{route}}${{input.threadId}}?hostId=${{hostId}}`;
       let sendError = "";
       try {{
-        await send({{
-          type: "open-in-main-window",
-          path,
-          appEntryAttribution: {{ channel: "hud", source: "hud" }},
-        }});
+        const appEntryAttribution = {{ channel: "hud", source: "hud" }};
+        if (routeDispatcher) {{
+          routeDispatcher.dispatchHostMessage({{ type: "navigate-to-route", path, appEntryAttribution }});
+        }} else {{
+          await withDeadline(() => send({{
+            type: "open-in-main-window", path, appEntryAttribution,
+          }}), preflightTimeoutMs);
+        }}
       }} catch (error) {{
         sendError = String(error);
       }}
@@ -292,8 +335,8 @@ class DesktopThreadNavigator:
 
     def _evaluate(self, expression: str) -> Mapping[str, object]:
         timeout = (
-            self.preflight_timeout_seconds
-            + self.verify_timeout_seconds * 3.0
+            self.preflight_timeout_seconds * 4.0
+            + self.verify_timeout_seconds
             + 2.0
         )
         try:

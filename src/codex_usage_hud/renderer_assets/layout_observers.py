@@ -640,16 +640,23 @@ TEXT = r"""
           && !composerNode?.contains(titleToolbarNode)) {
           window[mutationObserverName].observe(titleToolbarNode, mutationOptions);
         }
-        // Side views and tabs can resize the conversation column without a
-        // window resize. Observe anchor widths only so composer height changes
-        // while typing do not trigger panel reflow.
+        // Side views may move the anchors without resizing the window. A
+        // growing editor only needs layout when it moves the composer bottom.
         if (typeof ResizeObserver === "function") {
           let signature = horizontalLayoutSignature(headerNode, composerNode);
+          const readComposerBottom = () => Math.round(composerNode?.getBoundingClientRect().bottom || 0);
+          let composerBottom = readComposerBottom();
           window[resizeObserverName] = ctx.observers.set("layout_resize", new ResizeObserver(() => {
             if (!runtimeIsCurrent() || !ctx.lifecycle.active()) return;
             if (document.hidden) return;
             const next = horizontalLayoutSignature(headerNode, composerNode);
-            if (next === signature) return;
+            const nextBottom = readComposerBottom();
+            const footerMoved = nextBottom !== composerBottom;
+            composerBottom = nextBottom;
+            if (next === signature) {
+              if (footerMoved) scheduleForPanels(["request"]);
+              return;
+            }
             signature = next;
             invalidateHeaderAnchor();
             invalidateComposerAnchor();

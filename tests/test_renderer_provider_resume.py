@@ -9,7 +9,7 @@ def test_mismatch_recovery_confirmation_and_native_retry(tmp_path):
     start = TEXT.index("      function codexProviderMismatchThreadId()")
     end = TEXT.index("      function startCodexProviderMigrate()", start)
     lifecycle_start = TEXT.index("      function clearDefaultProviderSwitchFeedback(")
-    lifecycle_end = TEXT.index("      async function resolveCodexProviderRuntime()", lifecycle_start)
+    lifecycle_end = TEXT.index("      async function resolveCodexProviderRuntime(", lifecycle_start)
     script = r'''
 const assert = require('node:assert/strict');
 const id = '01a1a4a1-2f7e-7791-8443-8528822e3202';

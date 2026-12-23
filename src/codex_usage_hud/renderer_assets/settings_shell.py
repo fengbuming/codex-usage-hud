@@ -1,5 +1,6 @@
 """Renderer settings shell domain asset."""
 
+from .desktop_rpc import TEXT as DESKTOP_RPC
 from .settings_support_panels import TEXT as SETTINGS_SUPPORT_PANELS
 
 _TEXT_PREFIX = r"""
@@ -8510,107 +8511,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         return true;
       }
 
-      async function resolveCodexProviderRuntime() {
-        // Discover the native manager from loaded modules in both Rspack and
-        // Rolldown builds, without pinning chunk IDs or minified exports.
-        let managerForHost = resolveCodexProviderRuntime.managerForHost || null;
-        if (!managerForHost) {
-          const assets = Array.from(document.querySelectorAll('link[href], script[src]'))
-            .map((node) => node.href || node.src);
-          const links = assets.filter((href) => /\/assets\/(?:app-(?:shared|initial|main)|index)-[A-Za-z0-9_-]+\.js$/.test(href));
-          const isManagerFactory = (value) => {
-            if (typeof value !== "function" || value.length < 2) return false;
-            try {
-              return Function.prototype.toString.call(value)
-                .includes("AppServerManager RPC is unavailable for hostId:");
-            } catch (_) { return false; }
-          };
-          const imported = new Set();
-          const loadManagerFactory = async (href) => {
-            if (imported.has(href)) return null;
-            imported.add(href);
-            try {
-              const module = await import(href);
-              return Object.values(module).find(isManagerFactory) || null;
-            } catch (_) { return null; }
-          };
-          for (const href of assets.filter((href) => /\/assets\/\d+\.[A-Za-z0-9_-]+\.js$/.test(href))) {
-            try {
-              const module = await import(href);
-              // Inspect only initialized module exports. Executing arbitrary
-              // factories can register duplicate services or React hooks.
-              const cache = module.__webpack_require__?.c;
-              if (!cache) continue;
-              for (const loaded of Object.values(cache)) {
-                managerForHost = Object.values(loaded?.exports || {}).find(isManagerFactory) || null;
-                if (managerForHost) break;
-              }
-            } catch (_) { /* Another loaded asset may own the runtime. */ }
-            if (managerForHost) break;
-          }
-          for (const href of links.filter((href) => /\/app-(?:shared|initial)-/.test(href))) {
-            if (managerForHost) break;
-            managerForHost = await loadManagerFactory(href);
-            if (managerForHost) break;
-          }
-          if (!managerForHost) {
-            const queue = links.filter((href) => /\/(?:index|app-main)-/.test(href));
-            const visited = new Set();
-            while (queue.length && visited.size < 6 && !managerForHost) {
-              const href = queue.shift();
-              if (visited.has(href)) continue;
-              visited.add(href);
-              let source;
-              try {
-                const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-                  ? AbortSignal.timeout(1500) : undefined;
-                const response = await fetch(href, { signal });
-                if (!response.ok) continue;
-                source = await response.text();
-              } catch (_) { continue; }
-              const dependencies = source.matchAll(/["'`](\.\/app-(?:shared|initial|main)-[A-Za-z0-9_-]+\.js)["'`]/g);
-              for (const match of dependencies) {
-                const dependency = new URL(match[1], href).href;
-                if (/\/app-main-/.test(dependency)) {
-                  if (!visited.has(dependency)) queue.push(dependency);
-                } else {
-                  managerForHost = await loadManagerFactory(dependency);
-                  if (managerForHost) break;
-                }
-              }
-            }
-          }
-        }
-        if (!managerForHost) throw new Error("当前 Codex 版本暂时无法自动刷新供应商设置");
-        const root = document.getElementById("root");
-        const rootKey = root && Object.keys(root).find((key) => key.startsWith("__reactContainer$"));
-        const queue = [window.__codexRoot?._internalRoot?.current || root?.[rootKey]?.stateNode?.current];
-        const seen = new Set();
-        for (let count = 0; queue.length && count < 2000; count += 1) {
-          const fiber = queue.shift();
-          if (!fiber || seen.has(fiber)) continue;
-          seen.add(fiber);
-          queue.push(fiber.child, fiber.sibling);
-          let hook = fiber.memoizedState;
-          for (let depth = 0; hook && depth < 100; depth += 1, hook = hook.next) {
-            for (const scope of [hook.memoizedState, hook.memoizedState?.current]) {
-              if (!scope?.node || !scope.query || typeof scope.get !== "function" || typeof scope.set !== "function") continue;
-              let manager;
-              try { manager = managerForHost(scope, "local"); }
-              catch (_) { continue; }
-              if (typeof manager?.clearPrewarmedThreads === "function" && typeof manager?.sendRequest === "function") {
-                // Cache only the factory. Resolve the live scope and manager
-                // again on each switch so replaced backends are never reused.
-                resolveCodexProviderRuntime.managerForHost = managerForHost;
-                return { manager, scope };
-              }
-            }
-          }
-        }
-        throw new Error("Codex 界面尚未准备好，请稍后重试切换");
-      }
-
-      function desktopModelReasoningEffort(model, catalog, requested = "") {
+""" + DESKTOP_RPC + r"""      function desktopModelReasoningEffort(model, catalog, requested = "") {
         const info = catalog.find((item) => item.model === model || item.id === model);
         if (!info) return requested || "low";
         const supported = (info.supportedReasoningEfforts || []).map((item) => String(item.reasoningEffort || ""));
@@ -8801,7 +8702,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
       // 直接向当前运行的 Codex Desktop App Server 发一次 JSON-RPC 请求
       // （window.electronBridge），不经过 HUD 的 Python 运行时，保证最快路径
       // 亚秒级完成；响应经 window message 的 "mcp-response" 异步返回。
-      function codexBridgeRequest(method, params, timeoutMs = 20000) {
+      function codexBridgeRequestFallback(method, params, timeoutMs = 20000) {
         return new Promise((resolve) => {
           const bridge = window.electronBridge;
           if (!bridge || typeof bridge.sendMessageFromView !== "function") {
@@ -8840,6 +8741,32 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             resolve({ error: { message: String(error || "send-failed") } });
           });
         });
+      }
+
+      async function codexBridgeRequest(method, params, timeoutMs = 20000) {
+        // Current Desktop builds expose the App Server through the live
+        // manager. Their preload bridge accepts navigation messages but does
+        // not implement the generic `mcp-request` message used by older HUD
+        // builds. Prefer the manager and normalize its direct result shape so
+        // the migration workflow remains compatible with both generations.
+        let runtime;
+        try {
+          runtime = await resolveCodexProviderRuntime({ requireProviderControls: false });
+        } catch (_) {
+          return codexBridgeRequestFallback(method, params, timeoutMs);
+        }
+        try {
+          const response = await runtime.manager.sendRequest(method, params);
+          if (response && typeof response === "object"
+            && (Object.prototype.hasOwnProperty.call(response, "result")
+              || Object.prototype.hasOwnProperty.call(response, "error"))) {
+            return response;
+          }
+          return { result: response };
+        } catch (error) {
+          const message = String(error?.message || error || "");
+          return { error: { message } };
+        }
       }
 
       function openCodexProviderMigrateDialog({ targetProvider, targetName, activeProvider, activeSessionId } = {}) {
@@ -9429,7 +9356,8 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         const target = state.targetProvider;
         const sourceId = state.activeSessionId;
         if (!target || !sourceId) return;
-        const targetEntry = hudSettingsFromPayload()?.provider_registry?.[target] || {};
+        const settings = hudSettingsFromPayload();
+        const targetEntry = settings?.provider_registry?.[target] || {};
         if (
           targetEntry.requiresOpenaiAuth !== true
           && targetEntry.envKey
@@ -9454,21 +9382,40 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           sourceSessionId: sourceId,
         };
         renderCodexProviderMigrateDialog();
-        const gateway = hudSettingsFromPayload()?.provider_gateway?.active;
+        const gateway = settings?.provider_gateway;
+        const gatewayProvider = gateway?.active ? gateway.provider_id || "codex_hud" : "";
         let nativeTarget = target;
         const fork = () => codexBridgeRequest("thread/fork", {
           threadId: sourceId,
           modelProvider: nativeTarget,
-          ...(gateway ? { config: { model_provider: nativeTarget } } : {}),
+          ...(gatewayProvider ? { config: { model_provider: nativeTarget } } : {}),
           ...(targetEntry.desktopModel ? { model: String(targetEntry.desktopModel) } : {}),
           threadSource: "user",
           ephemeral: false,
         });
-        const operation = gateway
-          ? codexBridgeRequest("thread/read", { threadId: sourceId, includeTurns: false }, 8000).then((response) => {
-            nativeTarget = String(response?.result?.thread?.modelProvider || "").trim();
-            if (response?.error || !nativeTarget) throw new Error("无法确认原会话供应商，未复制会话。");
-            return fork();
+        const operation = gatewayProvider
+          ? codexBridgeRequest("thread/read", { threadId: sourceId, includeTurns: false }, 8000).then(async (response) => {
+            const reportedProvider = String(
+              response?.result?.thread?.modelProvider
+                || response?.thread?.modelProvider
+                || response?.result?.modelProvider
+                || "",
+            ).trim().toLowerCase();
+            // Preserve configured legacy identities for older cores. A HUD
+            // session's upstream can be deleted independently of its native
+            // identity, so use the gateway identity for the other copies.
+            nativeTarget = settings?.provider_registry?.[reportedProvider]?.configured === true
+              ? reportedProvider : gatewayProvider;
+            const result = await fork();
+            const missingProvider = String(result?.error?.message || "")
+              .match(/Model provider `([^`]+)` not found\b/i)?.[1]?.toLowerCase();
+            // Registry data can lag behind a config edit. This error occurs
+            // before the fork is created, so retry once with the gateway.
+            if (nativeTarget !== gatewayProvider && missingProvider === nativeTarget) {
+              nativeTarget = gatewayProvider;
+              return fork();
+            }
+            return result;
           }) : fork();
         operation.then(async (response) => {
           const error = response?.error;
@@ -9493,10 +9440,16 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             if (sessionTransferState.open) renderSessionTransferDialog();
             return;
           }
-          if (gateway) {
+          if (gatewayProvider) {
             // Bind before naming/navigation: a new tab must never send its
             // first turn to the default or the source's upstream by accident.
-            await codexGatewayCommand({ action: "providerBindSession", provider: target, sessionId: newId, copiedFrom: sourceId });
+            await codexGatewayCommand({
+              action: "providerBindSession",
+              provider: target,
+              sessionId: newId,
+              copiedFrom: sourceId,
+              sourceProvider: state.activeProvider,
+            });
             await codexGatewayCommand({ action: "providerSetDefault", provider: target });
           }
           // fork 成功：取原标题 → 命名副本 → 导航切换 → 确认目标会话已打开

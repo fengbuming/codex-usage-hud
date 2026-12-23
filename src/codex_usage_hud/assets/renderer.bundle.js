@@ -4758,7 +4758,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       payload?.rendererSessionId || payload?.sessionId || "",
     );
     renderActiveSessionCandidates(root, payload || {});
-    backgroundUsageDomain.updateSessionBackgroundTotals(payload);
     renderBackgroundUsageNotification(root, payload || {});
     diagnosticsDomain.applyConnectionHealth(root, payload || {});
     applyActiveSessionSequence(payload);
@@ -7685,7 +7684,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       let backgroundUsagePolicyTimeoutId = 0;
       let backgroundUsageJumpEventId = "";
       let sessionBackground = null;
-      let sessionBackgroundTotals = null;
+      let ambientBackground = null;
+      let ambientRecords = [];
+      let backgroundHoverTimer = 0;
+      let backgroundLeaveTimer = 0;
       let gitMutationCache = null;
       let unsubscribeGitMutations = null;
       const observedGitMutations = new WeakSet();
@@ -7817,33 +7819,178 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
 
       function renderBackgroundUsageNotification(root, payload) {
         const notification = sessionBackgroundNotification(payload);
-        const count = Math.max(0, Number(notification?.count || 0));
-        const recordCount = Number(notification?.recordCount || 0);
-        const visible = recordCount > 0;
+        const visible = !!notification?.records.length;
+        const signature = notification
+          ? JSON.stringify([notification.sessionId, backgroundRecordsSignature(notification.records)]) : "";
         if (sessionBackground && (!visible || notification.sessionId !== sessionBackground.sessionId)) {
           closeSessionBackground(root);
         }
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) => {
           button.dataset.visible = String(visible);
+          if (!visible) button.dataset.active = "false";
+          if (visible && button.dataset.signature !== signature && !document.hidden && button.getClientRects().length) {
+            button.dataset.active = "true";
+          }
+          button.dataset.signature = signature;
           const collapsed = button.closest(".codex-usage-hud-collapsed");
           const header = button.closest(".codex-usage-hud-panel-header");
           if (collapsed) collapsed.dataset.notificationVisible = String(visible);
           if (header) header.dataset.notificationVisible = String(visible);
           button.setAttribute("aria-hidden", String(!visible));
-          button.setAttribute("aria-expanded", String(!!sessionBackground));
+          button.setAttribute("aria-expanded", String(sessionBackground?.anchor === button));
           button.tabIndex = visible ? 0 : -1;
-          const label = visible
-            ? `关联后台记录 ${recordCount.toLocaleString()} 条${count ? `，${count.toLocaleString()} 条未查看` : ""}`
-            : "关联后台记录";
+          const label = visible ? "查看关联中的后台工作" : "关联后台工作";
           button.title = label;
           button.setAttribute("aria-label", label);
-          const badge = button.querySelector('[data-field="backgroundUsageNotificationCount"]');
-          if (badge) {
-            badge.hidden = !count;
-            badge.textContent = count > 99 ? "99+" : String(count);
-          }
         });
-        if (sessionBackground) syncSessionBackground(root, notification, payload);
+        renderAmbientBackground(root, payload);
+        if (sessionBackground) syncSessionBackground(root, notification);
+      }
+
+      function backgroundRecordsSignature(records) {
+        // Reading a record only changes its acknowledgement fields. Such a
+        // change must not restart a visual signal or create a new task to clear.
+        return JSON.stringify(records.map((record) => [
+          record.eventId, record.lastSeenAt, record.requestCount, record.totalTokens,
+        ]));
+      }
+
+      function ambientBackgroundRecords(payload) {
+        const records = payload?.backgroundUsageNotification?.ambientRecords;
+        return Array.isArray(records)
+          ? records.filter((record) => record && typeof record === "object" && record.eventId)
+          : [];
+      }
+
+      function backgroundPopoverRows(records, action, linked = false) {
+        const now = Date.now();
+        return records.map((record) => {
+          const eventId = String(record?.eventId || "").trim();
+          if (!eventId) return "";
+          const label = String(record?.featureLabel || "后台任务");
+          const models = Array.isArray(record?.models) && record.models.length
+            ? record.models.join(" + ") : "未知模型";
+          const timestamp = String(record?.lastSeenAt || "");
+          const minutes = Math.max(0, Math.floor((now - Date.parse(timestamp)) / 60000));
+          const time = minutes < 1 ? "刚刚" : minutes < 60 ? `${minutes} 分钟前`
+            : backgroundUsageTime(timestamp, { compact: true });
+          const subtitle = linked ? `与此会话相关 · ${models}` : models;
+          return `<button type="button" data-action="${action}" data-event-id="${escapeHtml(eventId)}" title="${escapeHtml(label)}">
+            <span><strong>${escapeHtml(label)}</strong><small title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</small></span>
+            <time datetime="${escapeHtml(timestamp)}" title="${escapeHtml(backgroundUsageTime(timestamp))}">${escapeHtml(time)}</time>
+          </button>`;
+        }).join("");
+      }
+
+      function renderAmbientBackground(root, payload) {
+        if (payload?.cachedPreview) return;
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        const popup = root.querySelector("[data-background-ambient]");
+        if (!shelf || !popup) return;
+        const records = ambientBackgroundRecords(payload);
+        ambientRecords = records;
+        const visible = records.length > 0;
+        const signature = backgroundRecordsSignature(records);
+        const previousSignature = shelf.dataset.signature || "";
+        shelf.dataset.visible = String(visible);
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        shelf.dataset.signature = signature;
+        if (!visible) {
+          shelf.hidden = true;
+          if (trace) trace.dataset.pulse = "false";
+          closeAmbientBackground(root);
+          return;
+        }
+        if (ambientBackground) {
+          const body = popup.querySelector("[data-background-ambient-body]");
+          const markup = backgroundPopoverRows(records, "background-ambient-open-record");
+          if (body && ambientBackground.markup !== markup) {
+            const focusId = document.activeElement?.closest?.('[data-action="background-ambient-open-record"]')?.dataset.eventId;
+            body.innerHTML = markup;
+            ambientBackground.markup = markup;
+            if (focusId) Array.from(body.querySelectorAll("[data-event-id]"))
+              .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
+          }
+        }
+        if (signature !== previousSignature || ambientBackground) positionAmbientBackground(root);
+        if (signature !== previousSignature && !document.hidden && trace && !trace.hidden) {
+          trace.dataset.pulse = "true";
+        }
+      }
+
+      function positionAmbientBackground(root) {
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        if (shelf?.dataset.visible !== "true") return;
+        const panel = root.querySelector('[data-panel="request"]');
+        const bounds = panel?.getBoundingClientRect();
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        const available = bounds?.width > 0 && bounds?.height > 0
+          && panel.dataset.awaitingChrome !== "true" && root.dataset.hudReady !== "false";
+        shelf.hidden = !available;
+        if (trace) trace.hidden = !available;
+        if (!available) {
+          if (trace) trace.dataset.pulse = "false";
+          closeAmbientBackground(root);
+          return;
+        }
+        const top = bounds.top >= 42 ? bounds.top - 30 : Math.max(8, Math.min(innerHeight - 30, bounds.bottom + 8));
+        shelf.style.left = `${Math.max(8, Math.min(bounds.right - shelf.offsetWidth - 12, innerWidth - shelf.offsetWidth - 8))}px`;
+        shelf.style.top = `${top}px`;
+        if (trace) {
+          trace.style.left = `${Math.max(8, Math.min(bounds.right - 94, innerWidth - 96))}px`;
+          trace.style.top = `${top - 2}px`;
+        }
+        if (!ambientBackground) return;
+        const popup = root.querySelector("[data-background-ambient]");
+        if (popup) positionBackgroundPopup(popup, shelf.getBoundingClientRect());
+      }
+
+      function closeAmbientBackground(root, restoreFocus = false) {
+        if (!ambientBackground) return false;
+        cancelBackgroundHover();
+        const { anchor, preview } = ambientBackground;
+        ambientBackground = null;
+        const popup = root.querySelector("[data-background-ambient]");
+        const shouldRestoreFocus = restoreFocus && (!preview || popup?.contains(document.activeElement));
+        if (popup) popup.hidden = true;
+        root.querySelectorAll('[data-action="background-usage-open-ambient"]').forEach((button) =>
+          button.setAttribute("aria-expanded", "false"));
+        if (shouldRestoreFocus) anchor.focus({ preventScroll: true });
+        return true;
+      }
+
+      function toggleAmbientBackground(root, anchor, preview = false) {
+        cancelBackgroundHover();
+        if (ambientBackground) {
+          if (preview) return;
+          if (ambientBackground.preview) {
+            ambientBackground.preview = false;
+            root.querySelector("[data-background-ambient-body] [data-event-id]")?.focus({ preventScroll: true });
+            return;
+          }
+          closeAmbientBackground(root);
+          return;
+        }
+        closeSessionBackground(root);
+        const popup = root.querySelector("[data-background-ambient]");
+        if (!ambientRecords.length || !popup) return;
+        ambientBackground = { anchor, preview, markup: "" };
+        anchor.setAttribute("aria-expanded", "true");
+        popup.hidden = false;
+        const body = popup.querySelector("[data-background-ambient-body]");
+        ambientBackground.markup = backgroundPopoverRows(ambientRecords, "background-ambient-open-record");
+        body.innerHTML = ambientBackground.markup;
+        positionAmbientBackground(root);
+        if (!preview) body.querySelector("[data-event-id]")?.focus({ preventScroll: true });
+      }
+
+      function openAmbientBackgroundRecord(root, eventId) {
+        const normalized = String(eventId || "").trim();
+        if (!ambientBackground || !normalized || !ambientRecords.some((record) => String(record?.eventId || "") === normalized)) return;
+        closeAmbientBackground(root, true);
+        if (!submitSettingsCommand({ action: "openBackgroundUsage", eventId: normalized }, "", { quiet: true })) {
+          renderSettingsModal("backgroundUsage", "无法打开所选后台记录。");
+        }
       }
 
       function sessionBackgroundNotification(payload) {
@@ -7853,11 +8000,54 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && Array.isArray(notification.records) ? notification : null;
       }
 
-      function updateSessionBackgroundTotals(payload) {
-        sessionBackgroundTotals = { sessionId: payload?.sessionId, details: payload?.topDetails };
+      function cancelBackgroundHover() {
+        ctx.lifecycle.clearTimeout(backgroundHoverTimer);
+        ctx.lifecycle.clearTimeout(backgroundLeaveTimer);
+        backgroundHoverTimer = 0;
+        backgroundLeaveTimer = 0;
+      }
+
+      const backgroundSurfaceSelector = '[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]';
+
+      function backgroundPointerOver(root, event) {
+        if (event.pointerType !== "mouse") return;
+        const surface = event.target?.closest?.(backgroundSurfaceSelector);
+        if (!surface || !root.contains(surface) || surface.contains(event.relatedTarget)) return;
+        cancelBackgroundHover();
+        if (!surface.dataset.action) return;
+        if ((sessionBackground && !sessionBackground.preview) || (ambientBackground && !ambientBackground.preview)) return;
+        backgroundHoverTimer = ctx.lifecycle.timeout("background_hover", () => {
+          backgroundHoverTimer = 0;
+          if (surface.dataset.action === "background-usage-open-ambient") toggleAmbientBackground(root, surface, true);
+          else toggleSessionBackground(root, surface, true);
+        }, 220);
+      }
+
+      function backgroundPointerOut(root, event) {
+        if (event.pointerType !== "mouse") return;
+        const surface = event.target?.closest?.(backgroundSurfaceSelector);
+        if (!surface || !root.contains(surface) || surface.contains(event.relatedTarget)) return;
+        if (event.relatedTarget?.closest?.(backgroundSurfaceSelector)) return;
+        cancelBackgroundHover();
+        if (!sessionBackground?.preview && !ambientBackground?.preview) return;
+        backgroundLeaveTimer = ctx.lifecycle.timeout("background_leave", () => {
+          backgroundLeaveTimer = 0;
+          if (sessionBackground?.preview) closeSessionBackground(root);
+          if (ambientBackground?.preview) closeAmbientBackground(root);
+        }, 200);
+      }
+
+      function positionBackgroundPopup(popup, bounds) {
+        popup.style.left = `${Math.max(8, Math.min(bounds.right - popup.offsetWidth, innerWidth - popup.offsetWidth - 8))}px`;
+        const above = Math.max(0, Math.min(innerHeight, bounds.top) - 8);
+        const below = Math.max(0, innerHeight - Math.max(0, bounds.bottom) - 8);
+        const openAbove = above >= Math.min(popup.scrollHeight, 220) || above >= below;
+        popup.style.maxHeight = `${Math.min(280, Math.max(0, (openAbove ? above : below) - 8))}px`;
+        popup.style.top = `${openAbove ? Math.max(8, bounds.top - 8 - popup.offsetHeight) : Math.max(8, bounds.bottom + 8)}px`;
       }
 
       function positionSessionBackground(root) {
+        positionAmbientBackground(root);
         if (!sessionBackground) return;
         const popup = root.querySelector("[data-session-background]");
         if (!popup) {
@@ -7867,53 +8057,33 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const anchor = sessionBackground.anchor;
         const panel = anchor.closest('[data-panel="request"]');
         const bounds = panel?.getBoundingClientRect();
-        if (!bounds?.width || !bounds.height) {
+        if (!bounds?.width || !bounds.height || (anchor.getClientRects && !anchor.getClientRects().length)) {
           closeSessionBackground(root);
           return;
         }
-        popup.style.left = `${Math.max(8, Math.min(bounds.right - popup.offsetWidth, innerWidth - popup.offsetWidth - 8))}px`;
-        const above = bounds.top - 8;
-        const below = innerHeight - bounds.bottom - 8;
-        const openAbove = above >= Math.min(popup.scrollHeight, 200) || above >= below;
-        popup.style.maxHeight = `${Math.max(0, (openAbove ? above : below) - 8)}px`;
-        popup.style.top = `${openAbove ? Math.max(8, above - popup.offsetHeight) : bounds.bottom + 8}px`;
+        positionBackgroundPopup(popup, bounds);
       }
 
       function closeSessionBackground(root, restoreFocus = false) {
         if (!sessionBackground) return false;
-        const { anchor } = sessionBackground;
+        cancelBackgroundHover();
+        const { anchor, preview } = sessionBackground;
         sessionBackground = null;
         const popup = root.querySelector("[data-session-background]");
+        const shouldRestoreFocus = restoreFocus && (!preview || popup?.contains(document.activeElement));
         if (popup) popup.hidden = true;
         root.querySelectorAll('[data-action="background-usage-open-notification"]').forEach((button) =>
           button.setAttribute("aria-expanded", "false"));
-        if (restoreFocus) anchor.focus();
+        if (shouldRestoreFocus) anchor.focus({ preventScroll: true });
         return true;
       }
 
-      function syncSessionBackground(root, notification, payload) {
+      function syncSessionBackground(root, notification) {
         const popup = root.querySelector("[data-session-background]");
         if (!popup || !sessionBackground || !notification) return;
         const body = popup.querySelector("[data-session-background-body]");
         const state = sessionBackground;
-        const session = sessionBackgroundTotals?.sessionId === payload?.sessionId
-          ? sessionBackgroundTotals.details || {} : {};
-        const summary = `<div class="codex-usage-hud-session-background-summary"><strong>${escapeHtml(session.sessionCost || "—")}</strong>
-          <span>会话估算</span><span>${escapeHtml(session.sessionTokens || "—")} tokens</span></div>`;
-        const rows = notification.records.map((record) => {
-          const time = backgroundUsageTime(record.lastSeenAt, { compact: true });
-          const models = (Array.isArray(record.models) ? record.models.join(" + ") : "") || "未知模型";
-          const association = record.associationKind === "title_request_and_result" ? " · 生成结果匹配"
-            : ["exact_first_user_message", "title_generation_window", "renderer_git_action"].includes(record.associationKind)
-              ? " · 推定关联" : "";
-          return `<button type="button" data-action="session-background-open-record" data-event-id="${escapeHtml(record.eventId)}">
-            <span><strong>${record.unread ? '<i aria-label="未查看"></i>' : ""}${escapeHtml(record.featureLabel)}</strong>
-              <small>${escapeHtml(time)} · ${escapeHtml(models)} · ${escapeHtml(humanizeTokens(record.totalTokens || 0))} tokens${association}</small></span>
-            <span>${escapeHtml(backgroundUsageFormatCost(record.estimatedCostUsd))} <span aria-hidden="true">&gt;</span></span>
-          </button>`;
-        }).join("");
-        const markup = summary + `<div class="codex-usage-hud-session-background-heading">关联后台记录 · ${Number(notification.recordCount).toLocaleString()} 条
-          ${notification.recordCount > notification.records.length ? `<small>最近 ${notification.records.length} 条</small>` : ""}</div>` + rows;
+        const markup = backgroundPopoverRows(notification.records, "session-background-open-record", true);
         if (state.markup !== markup) {
           const focusId = document.activeElement?.closest?.('[data-action="session-background-open-record"]')?.dataset.eventId;
           body.innerHTML = markup;
@@ -7926,17 +8096,28 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         }
       }
 
-      function toggleSessionBackground(root, anchor) {
-        if (closeSessionBackground(root)) return;
+      function toggleSessionBackground(root, anchor, preview = false) {
+        cancelBackgroundHover();
+        if (sessionBackground) {
+          if (preview) return;
+          if (sessionBackground.preview) {
+            sessionBackground.preview = false;
+            root.querySelector("[data-session-background-body] [data-event-id]")?.focus({ preventScroll: true });
+            return;
+          }
+          closeSessionBackground(root);
+          return;
+        }
+        closeAmbientBackground(root);
         const payload = currentPayload();
         const notification = sessionBackgroundNotification(payload);
         const popup = root.querySelector("[data-session-background]");
         if (!notification?.records.length || !popup) return;
-        sessionBackground = { sessionId: notification.sessionId, anchor };
+        sessionBackground = { sessionId: notification.sessionId, anchor, preview };
         anchor.setAttribute("aria-expanded", "true");
         popup.hidden = false;
-        syncSessionBackground(root, notification, payload);
-        popup.querySelector('[data-action="session-background-close"]').focus({ preventScroll: true });
+        syncSessionBackground(root, notification);
+        if (!preview) popup.querySelector("[data-event-id]")?.focus({ preventScroll: true });
       }
 
       function openSessionBackgroundRecord(root, eventId) {
@@ -9015,6 +9196,28 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       connectGitMutationCache();
       ctx.lifecycle.listen("background_usage_git", document, "pointerdown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_git", document, "keydown", connectGitMutationCache, true);
+      ctx.lifecycle.listen("background_usage_ambient", document, "animationend", (event) => {
+        if (event.animationName === "codex-usage-hud-background-trace") {
+          const trace = event.target?.closest?.(`#${rootId} [data-background-ambient-trace]`);
+          if (trace) trace.dataset.pulse = "false";
+        }
+        if (event.animationName === "codex-usage-hud-background-breathe") {
+          const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-notification"]`);
+          if (button) button.dataset.active = "false";
+        }
+      });
+      ctx.lifecycle.listen("background_usage_ambient", document, "visibilitychange", () => {
+        if (!document.hidden) return;
+        cancelBackgroundHover();
+        const root = document.getElementById(rootId);
+        root?.querySelectorAll('[data-active="true"][data-action="background-usage-open-notification"]').forEach((button) => {
+          button.dataset.active = "false";
+        });
+        const trace = root?.querySelector("[data-background-ambient-trace]");
+        if (trace) trace.dataset.pulse = "false";
+        if (root && sessionBackground?.preview) closeSessionBackground(root);
+        if (root && ambientBackground?.preview) closeAmbientBackground(root);
+      });
       return true;
     }
 
@@ -9023,6 +9226,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     }
 
     function dispose() {
+      cancelBackgroundHover();
+      ambientRecords = [];
+      ambientBackground = null;
+      sessionBackground = null;
       unsubscribeGitMutations?.();
       unsubscribeGitMutations = null;
       gitMutationCache = null;
@@ -9040,7 +9247,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       backgroundUsageFormatCost,
       normalizeBackgroundUsageRange,
       renderBackgroundUsageNotification,
-      updateSessionBackgroundTotals,
+      toggleAmbientBackground,
+      closeAmbientBackground,
+      openAmbientBackgroundRecord,
+      backgroundPointerOver,
+      backgroundPointerOut,
       toggleSessionBackground,
       closeSessionBackground,
       openSessionBackgroundRecord,
@@ -17736,10 +17947,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return true;
       }
 
-      async function resolveCodexProviderRuntime() {
+      async function resolveCodexProviderRuntime({ requireProviderControls = true } = {}) {
         // Discover the native manager from loaded modules in both Rspack and
         // Rolldown builds, without pinning chunk IDs or minified exports.
         let managerForHost = resolveCodexProviderRuntime.managerForHost || null;
+        let routeDispatcher = resolveCodexProviderRuntime.routeDispatcher || null;
         if (!managerForHost) {
           const assets = Array.from(document.querySelectorAll('link[href], script[src]'))
             .map((node) => node.href || node.src);
@@ -17768,11 +17980,17 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
               const cache = module.__webpack_require__?.c;
               if (!cache) continue;
               for (const loaded of Object.values(cache)) {
-                managerForHost = Object.values(loaded?.exports || {}).find(isManagerFactory) || null;
-                if (managerForHost) break;
+                const exports = Object.values(loaded?.exports || {});
+                managerForHost ||= exports.find(isManagerFactory) || null;
+                if (!requireProviderControls) {
+                  routeDispatcher ||= exports.find((value) => value && Object.hasOwn(value, "handlers")
+                    && typeof value.dispatchHostMessage === "function"
+                    && value.handlers?.["navigate-to-route"]?.size) || null;
+                }
+                if (managerForHost && (requireProviderControls || routeDispatcher)) break;
               }
             } catch (_) { /* Another loaded asset may own the runtime. */ }
-            if (managerForHost) break;
+            if (managerForHost && (requireProviderControls || routeDispatcher)) break;
           }
           for (const href of links.filter((href) => /\/app-(?:shared|initial)-/.test(href))) {
             if (managerForHost) break;
@@ -17812,25 +18030,28 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const rootKey = root && Object.keys(root).find((key) => key.startsWith("__reactContainer$"));
         const queue = [window.__codexRoot?._internalRoot?.current || root?.[rootKey]?.stateNode?.current];
         const seen = new Set();
-        for (let count = 0; queue.length && count < 2000; count += 1) {
-          const fiber = queue.shift();
+        for (let count = 0; count < queue.length && count < 12000; count += 1) {
+          const fiber = queue[count];
           if (!fiber || seen.has(fiber)) continue;
           seen.add(fiber);
           queue.push(fiber.child, fiber.sibling);
+          const scopes = [fiber.memoizedProps?.value, fiber.memoizedProps?.scope,
+            fiber.type?._currentValue, fiber.type?._currentValue2];
           let hook = fiber.memoizedState;
           for (let depth = 0; hook && depth < 100; depth += 1, hook = hook.next) {
-            for (const scope of [hook.memoizedState, hook.memoizedState?.current]) {
-              if (!scope?.node || !scope.query || typeof scope.get !== "function" || typeof scope.set !== "function") continue;
-              let manager;
-              try { manager = managerForHost(scope, "local"); }
-              catch (_) { continue; }
-              if (typeof manager?.clearPrewarmedThreads === "function" && typeof manager?.sendRequest === "function") {
-                // Cache only the factory. Resolve the live scope and manager
-                // again on each switch so replaced backends are never reused.
-                resolveCodexProviderRuntime.managerForHost = managerForHost;
-                return { manager, scope };
-              }
-            }
+            scopes.push(hook.memoizedState, hook.memoizedState?.current);
+          }
+          for (const scope of scopes) {
+            if (!scope?.node || !scope.query || typeof scope.get !== "function" || typeof scope.set !== "function") continue;
+            let manager;
+            try { manager = managerForHost(scope, "local"); }
+            catch (_) { continue; }
+            if (typeof manager?.sendRequest !== "function"
+              || (requireProviderControls && typeof manager.clearPrewarmedThreads !== "function")) continue;
+            // Resolve the live scope again on each request so replaced backends are never reused.
+            resolveCodexProviderRuntime.managerForHost = managerForHost;
+            resolveCodexProviderRuntime.routeDispatcher = routeDispatcher;
+            return { manager, scope, routeDispatcher };
           }
         }
         throw new Error("Codex 界面尚未准备好，请稍后重试切换");
@@ -18027,7 +18248,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       // 直接向当前运行的 Codex Desktop App Server 发一次 JSON-RPC 请求
       // （window.electronBridge），不经过 HUD 的 Python 运行时，保证最快路径
       // 亚秒级完成；响应经 window message 的 "mcp-response" 异步返回。
-      function codexBridgeRequest(method, params, timeoutMs = 20000) {
+      function codexBridgeRequestFallback(method, params, timeoutMs = 20000) {
         return new Promise((resolve) => {
           const bridge = window.electronBridge;
           if (!bridge || typeof bridge.sendMessageFromView !== "function") {
@@ -18066,6 +18287,32 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             resolve({ error: { message: String(error || "send-failed") } });
           });
         });
+      }
+
+      async function codexBridgeRequest(method, params, timeoutMs = 20000) {
+        // Current Desktop builds expose the App Server through the live
+        // manager. Their preload bridge accepts navigation messages but does
+        // not implement the generic `mcp-request` message used by older HUD
+        // builds. Prefer the manager and normalize its direct result shape so
+        // the migration workflow remains compatible with both generations.
+        let runtime;
+        try {
+          runtime = await resolveCodexProviderRuntime({ requireProviderControls: false });
+        } catch (_) {
+          return codexBridgeRequestFallback(method, params, timeoutMs);
+        }
+        try {
+          const response = await runtime.manager.sendRequest(method, params);
+          if (response && typeof response === "object"
+            && (Object.prototype.hasOwnProperty.call(response, "result")
+              || Object.prototype.hasOwnProperty.call(response, "error"))) {
+            return response;
+          }
+          return { result: response };
+        } catch (error) {
+          const message = String(error?.message || error || "");
+          return { error: { message } };
+        }
       }
 
       function openCodexProviderMigrateDialog({ targetProvider, targetName, activeProvider, activeSessionId } = {}) {
@@ -18655,7 +18902,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const target = state.targetProvider;
         const sourceId = state.activeSessionId;
         if (!target || !sourceId) return;
-        const targetEntry = hudSettingsFromPayload()?.provider_registry?.[target] || {};
+        const settings = hudSettingsFromPayload();
+        const targetEntry = settings?.provider_registry?.[target] || {};
         if (
           targetEntry.requiresOpenaiAuth !== true
           && targetEntry.envKey
@@ -18680,21 +18928,40 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           sourceSessionId: sourceId,
         };
         renderCodexProviderMigrateDialog();
-        const gateway = hudSettingsFromPayload()?.provider_gateway?.active;
+        const gateway = settings?.provider_gateway;
+        const gatewayProvider = gateway?.active ? gateway.provider_id || "codex_hud" : "";
         let nativeTarget = target;
         const fork = () => codexBridgeRequest("thread/fork", {
           threadId: sourceId,
           modelProvider: nativeTarget,
-          ...(gateway ? { config: { model_provider: nativeTarget } } : {}),
+          ...(gatewayProvider ? { config: { model_provider: nativeTarget } } : {}),
           ...(targetEntry.desktopModel ? { model: String(targetEntry.desktopModel) } : {}),
           threadSource: "user",
           ephemeral: false,
         });
-        const operation = gateway
-          ? codexBridgeRequest("thread/read", { threadId: sourceId, includeTurns: false }, 8000).then((response) => {
-            nativeTarget = String(response?.result?.thread?.modelProvider || "").trim();
-            if (response?.error || !nativeTarget) throw new Error("无法确认原会话供应商，未复制会话。");
-            return fork();
+        const operation = gatewayProvider
+          ? codexBridgeRequest("thread/read", { threadId: sourceId, includeTurns: false }, 8000).then(async (response) => {
+            const reportedProvider = String(
+              response?.result?.thread?.modelProvider
+                || response?.thread?.modelProvider
+                || response?.result?.modelProvider
+                || "",
+            ).trim().toLowerCase();
+            // Preserve configured legacy identities for older cores. A HUD
+            // session's upstream can be deleted independently of its native
+            // identity, so use the gateway identity for the other copies.
+            nativeTarget = settings?.provider_registry?.[reportedProvider]?.configured === true
+              ? reportedProvider : gatewayProvider;
+            const result = await fork();
+            const missingProvider = String(result?.error?.message || "")
+              .match(/Model provider `([^`]+)` not found\b/i)?.[1]?.toLowerCase();
+            // Registry data can lag behind a config edit. This error occurs
+            // before the fork is created, so retry once with the gateway.
+            if (nativeTarget !== gatewayProvider && missingProvider === nativeTarget) {
+              nativeTarget = gatewayProvider;
+              return fork();
+            }
+            return result;
           }) : fork();
         operation.then(async (response) => {
           const error = response?.error;
@@ -18719,10 +18986,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             if (sessionTransferState.open) renderSessionTransferDialog();
             return;
           }
-          if (gateway) {
+          if (gatewayProvider) {
             // Bind before naming/navigation: a new tab must never send its
             // first turn to the default or the source's upstream by accident.
-            await codexGatewayCommand({ action: "providerBindSession", provider: target, sessionId: newId, copiedFrom: sourceId });
+            await codexGatewayCommand({
+              action: "providerBindSession",
+              provider: target,
+              sessionId: newId,
+              copiedFrom: sourceId,
+              sourceProvider: state.activeProvider,
+            });
             await codexGatewayCommand({ action: "providerSetDefault", provider: target });
           }
           // fork 成功：取原标题 → 命名副本 → 导航切换 → 确认目标会话已打开
@@ -20183,11 +20456,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             width: 22px;
             height: 22px;
             color: var(--codex-usage-hud-info, #9ccbff);
-            font-size: 13px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, .035);
             visibility: hidden;
             opacity: 0;
             pointer-events: none;
-            transition: opacity .12s ease;
+            transition: opacity .18s ease, transform .18s ease, background .18s ease;
           }
           #${rootId} .codex-usage-hud-background-notification[data-visible="false"] {
             display: none !important;
@@ -20199,134 +20473,203 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             pointer-events: auto;
           }
           #${rootId} .codex-usage-hud-background-notification:hover {
-            background: rgba(156, 203, 255, .16);
+            background: rgba(140, 199, 255, .13);
             color: #c8e3ff;
+            transform: scale(1.06);
           }
-          #${rootId} .codex-usage-hud-background-notification-count {
+          #${rootId} .codex-usage-hud-background-orbit {
+            position: relative;
+            display: block;
+            width: 14px;
+            height: 14px;
+            border: 1px solid rgba(171, 228, 255, .72);
+            border-radius: 50%;
+            box-shadow: 0 0 11px rgba(140, 199, 255, .24);
+          }
+          #${rootId} .codex-usage-hud-background-orbit::before {
+            content: "";
             position: absolute;
-            top: -5px;
-            right: -5px;
-            min-width: 13px;
-            height: 13px;
-            display: inline-grid;
-            place-items: center;
-            box-sizing: border-box;
-            padding: 0 3px;
-            border: 1px solid var(--codex-usage-hud-request-surface, #0b1016);
-            border-radius: 7px;
-            background: var(--codex-usage-hud-error, #ff6b6b);
-            color: #fff;
-            font: 700 8px/1 Consolas, "Cascadia Mono", ui-monospace, monospace;
-            font-variant-numeric: tabular-nums;
+            top: -3px;
+            left: 6px;
+            width: 4px;
+            height: 4px;
+            border-radius: 50%;
+            background: #a8f0d2;
+            box-shadow: -8px 11px 0 -1px #8cc7ff, 7px 9px 0 -1px #c5b8ff;
           }
-          #${rootId} .codex-usage-hud-background-notification-count[hidden] {
-            display: none;
+          #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit {
+            animation: codex-usage-hud-background-breathe 2.8s ease-in-out;
           }
-          #${rootId} .codex-usage-hud-session-background {
+          @keyframes codex-usage-hud-background-breathe {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            15% { opacity: .62; }
+            52% { transform: scale(1.16); opacity: 1; }
+          }
+          #${rootId} .codex-usage-hud-background-ambient-shelf {
             position: fixed;
             z-index: 8;
             box-sizing: border-box;
-            width: min(370px, calc(100vw - 16px));
-            display: flex;
-            flex-direction: column;
-            border: 1px solid var(--codex-usage-hud-panel-border);
-            border-radius: 8px;
-            background: var(--codex-usage-hud-panel-surface);
-            color: var(--codex-usage-hud-text);
-            box-shadow: 0 12px 28px rgba(0, 0, 0, .32);
-            overflow: hidden;
-            font-size: 12px;
+            display: none;
+            align-items: center;
+            gap: 5px;
+            width: auto;
+            height: 22px;
+            padding: 0 8px;
+            border: 1px solid rgba(197, 184, 255, .24);
+            border-radius: 12px;
+            background: rgba(26, 25, 38, .84);
+            color: #bdb6de;
+            font-size: 10px;
+            cursor: pointer;
             pointer-events: auto;
             -webkit-app-region: no-drag;
           }
-          #${rootId} .codex-usage-hud-session-background[hidden],
-          #${rootId}[data-hud-ready="false"] .codex-usage-hud-session-background {
+          #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]) {
+            display: inline-flex;
+            animation: codex-usage-hud-background-pop .22s ease .24s both;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-trace {
+            display: none;
+            position: fixed;
+            z-index: 9;
+            width: 76px;
+            height: 2px;
+            border-radius: 100%;
+            background: linear-gradient(90deg, transparent, #c5b8ff);
+            pointer-events: none;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) {
+            display: block;
+            animation: codex-usage-hud-background-trace 1.6s ease both;
+          }
+          @keyframes codex-usage-hud-background-trace {
+            0% { opacity: 0; transform: translateX(14px) scaleX(.2); }
+            24% { opacity: .85; transform: translateX(0) scaleX(1); }
+            100% { opacity: 0; transform: translateX(-16px) scaleX(.7); }
+          }
+          #${rootId} .codex-usage-hud-background-ambient-dots {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i {
+            width: 4px;
+            height: 4px;
+            border-radius: 50%;
+            background: #c5b8ff;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(2) { opacity: .64; }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(3) { opacity: .35; }
+          @keyframes codex-usage-hud-background-pop {
+            from { opacity: 0; transform: translateY(6px) scale(.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+          }
+          #${rootId} .codex-usage-hud-background-popover {
+            position: fixed;
+            z-index: 8;
+            box-sizing: border-box;
+            width: min(270px, calc(100vw - 16px));
+            max-height: 280px;
+            display: flex;
+            flex-direction: column;
+            padding: 8px 12px 10px;
+            border: 1px solid color-mix(in srgb, var(--codex-usage-hud-text) 14%, transparent);
+            border-radius: 17px;
+            background: color-mix(in srgb, var(--codex-usage-hud-panel-surface) 94%, transparent);
+            color: var(--codex-usage-hud-text);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, .24);
+            backdrop-filter: blur(16px);
+            overflow: hidden;
+            font: 12px/1.35 system-ui, sans-serif;
+            pointer-events: auto;
+            -webkit-app-region: no-drag;
+            animation: codex-usage-hud-background-pop .18s ease both;
+          }
+          #${rootId} .codex-usage-hud-background-popover[hidden],
+          #${rootId}[data-hud-ready="false"] .codex-usage-hud-background-popover {
             display: none;
           }
-          #${rootId} .codex-usage-hud-session-background > header,
-          #${rootId} .codex-usage-hud-session-background > footer {
+          #${rootId} .codex-usage-hud-background-popover > header {
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
             flex: none;
-            padding: 8px 12px;
-            border-bottom: 1px solid var(--codex-usage-hud-divider);
+            padding: 5px 1px 10px;
           }
-          #${rootId} .codex-usage-hud-session-background > footer {
-            border-top: 1px solid var(--codex-usage-hud-divider);
-            border-bottom: 0;
+          #${rootId} .codex-usage-hud-background-popover > header strong {
+            font-weight: 600;
+          }
+          #${rootId} .codex-usage-hud-background-popover > header span {
             color: var(--codex-usage-hud-muted);
             font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-session-background button {
-            color: inherit;
-            border: 0;
-            background: transparent;
-            cursor: pointer;
-          }
-          #${rootId} .codex-usage-hud-session-background button:hover {
-            background: var(--codex-usage-hud-header-surface);
-          }
-          #${rootId} .codex-usage-hud-session-background button:focus-visible {
-            outline: 1px solid var(--codex-usage-hud-info);
-            outline-offset: -2px;
-          }
-          #${rootId} .codex-usage-hud-session-background > header button {
-            width: 24px;
-            height: 24px;
-            border-radius: 4px;
-            font-size: 17px;
-            line-height: 1;
-          }
-          #${rootId} [data-session-background-body] {
+          #${rootId} .codex-usage-hud-background-popover-body {
             min-height: 0;
             overflow: auto;
             overscroll-behavior: contain;
           }
-          #${rootId} .codex-usage-hud-session-background-summary {
-            display: flex;
-            align-items: baseline;
-            flex-wrap: wrap;
-            gap: 4px 8px;
-            padding: 12px;
-          }
-          #${rootId} .codex-usage-hud-session-background-summary strong {
-            color: var(--codex-usage-hud-success);
-            font: 700 23px/1.2 Consolas, "Cascadia Mono", ui-monospace, monospace;
-          }
-          #${rootId} .codex-usage-hud-session-background-heading {
-            display: flex;
-            justify-content: space-between;
-            padding: 7px 12px;
-            border-block: 1px solid var(--codex-usage-hud-divider);
-            font-weight: 600;
-          }
-          #${rootId} .codex-usage-hud-session-background button[data-event-id] {
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id] {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-columns: 12px minmax(0, 1fr) auto;
+            gap: 9px;
             align-items: center;
-            gap: 8px;
             width: 100%;
-            padding: 8px 12px;
+            padding: 8px 6px;
+            border: 0;
+            border-top: 1px solid color-mix(in srgb, var(--codex-usage-hud-text) 7%, transparent);
+            background: transparent;
+            color: inherit;
             text-align: left;
-            border-bottom: 1px solid var(--codex-usage-hud-divider);
+            cursor: pointer;
           }
-          #${rootId} .codex-usage-hud-session-background button[data-event-id] strong,
-          #${rootId} .codex-usage-hud-session-background button[data-event-id] small {
-            display: block;
-            overflow-wrap: anywhere;
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id]:hover {
+            background: color-mix(in srgb, var(--codex-usage-hud-text) 5%, transparent);
           }
-          #${rootId} .codex-usage-hud-session-background small {
-            color: var(--codex-usage-hud-muted);
-            font-size: 11px;
-          }
-          #${rootId} .codex-usage-hud-session-background button[data-event-id] i {
-            display: inline-block;
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id]::before {
+            content: "";
             width: 6px;
             height: 6px;
-            margin-right: 5px;
             border-radius: 50%;
-            background: var(--codex-usage-hud-warning);
+            background: #c5b8ff;
+            box-shadow: 0 0 8px rgba(197, 184, 255, .55);
+          }
+          #${rootId} [data-session-background] button[data-event-id]::before {
+            background: #a8f0d2;
+            box-shadow: 0 0 8px rgba(168, 240, 210, .55);
+          }
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id] strong,
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id] small {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+          #${rootId} .codex-usage-hud-background-popover button[data-event-id] small {
+            margin-top: 2px;
+            color: var(--codex-usage-hud-muted);
+            font-size: 10px;
+          }
+          #${rootId} .codex-usage-hud-background-popover time {
+            color: var(--codex-usage-hud-muted);
+            font-size: 10px;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+          }
+          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
+            outline: 1px solid var(--codex-usage-hud-info);
+            outline-offset: -2px;
+          }
+          @media (prefers-reduced-motion: reduce) {
+            #${rootId} .codex-usage-hud-background-notification,
+            #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit,
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]),
+            #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]),
+            #${rootId} .codex-usage-hud-background-popover {
+              animation: none;
+              transition: none;
+            }
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) { display: none; }
           }
           #${rootId} .codex-usage-hud-handle {
             cursor: grab;
@@ -27879,23 +28222,31 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           <button type="button" class="codex-usage-hud-background-notification"
             data-action="background-usage-open-notification" data-visible="false"
             aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-session-background"
-            title="后台用量提醒" aria-label="后台用量提醒" aria-hidden="true" tabindex="-1">
-            <span aria-hidden="true">▥</span>
-            <span class="codex-usage-hud-background-notification-count"
-              data-field="backgroundUsageNotificationCount" hidden></span>
+            title="关联后台工作" aria-label="关联后台工作" aria-hidden="true" tabindex="-1">
+            <span class="codex-usage-hud-background-orbit" aria-hidden="true"></span>
           </button>
         `;
       }
 
       function sessionBackgroundMarkup() {
         return `
-          <section id="${rootId}-session-background" class="codex-usage-hud-session-background"
-            role="dialog" aria-label="当前会话用量" data-session-background hidden>
-            <header><strong>当前会话用量</strong>
-              <button type="button" data-action="session-background-close" aria-label="关闭当前会话用量" title="关闭">×</button>
-            </header>
-            <div data-session-background-body></div>
-            <footer>费用为本机估算 · 后台记录单列</footer>
+          <button type="button" class="codex-usage-hud-background-ambient-shelf"
+            data-action="background-usage-open-ambient" data-visible="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
+            title="后台轨迹" aria-label="展开后台轨迹" hidden>
+            <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>后台轨迹</span>
+          </button>
+          <div class="codex-usage-hud-background-ambient-trace" data-background-ambient-trace aria-hidden="true"></div>
+          <section id="${rootId}-background-ambient" class="codex-usage-hud-background-popover"
+            role="dialog" aria-label="后台轨迹" data-background-ambient hidden>
+            <header><strong>后台轨迹</strong><span>今日</span></header>
+            <div class="codex-usage-hud-background-popover-body" data-background-ambient-body></div>
+          </section>
+          <section id="${rootId}-session-background" class="codex-usage-hud-background-popover"
+            role="dialog" aria-label="关联中的后台工作" data-session-background hidden>
+            <header><strong>关联中的工作</strong><span>当前会话</span></header>
+            <div class="codex-usage-hud-background-popover-body" data-session-background-body></div>
           </section>
         `;
       }
@@ -29120,6 +29471,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           .map((node) => ({
             rect: footerRectSnapshot(node.getBoundingClientRect()),
             backgroundInfoControl: isBackgroundInfoControl(node),
+            submitControl: isFooterSubmitControl(node),
           }))
           .filter(({ rect }) => (
             rect.width > 0
@@ -29136,7 +29488,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             Math.abs(rect.bottom - lowestBottom) <= 14
             || rect.top >= lowestBottom - 40
           ))
-          .map(({ rect, backgroundInfoControl }) => ({ ...rect, backgroundInfoControl }))
+          .map(({ rect, backgroundInfoControl, submitControl }) => ({ ...rect, backgroundInfoControl, submitControl }))
           .sort((left, right) => (left.left - right.left) || (left.top - right.top));
       }
 
@@ -29167,6 +29519,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       function isBackgroundInfoControl(node) {
         const identity = footerControlIdentity(node);
         return /(?:background|后台|背景|context|上下文)(?:[\s_-]*(?:usage|information|window|panel|task|info|用量|信息|窗口|任务))?|(?:information|info|信息)(?:[\s_-]*(?:window|panel|窗口))/i.test(identity);
+      }
+
+      function isFooterSubmitControl(node) {
+        return node.getAttribute?.("type") === "submit"
+          || /\b(?:composer[\s_-]+)?(?:send|submit)[\s_-]*(?:message|prompt|button)?\b|\bstop[\s_-]+(?:generating|generation|response|button)\b|发送(?:消息)?|提交(?:消息)?|停止(?:生成|回复)/i.test(footerControlIdentity(node));
       }
 
       function footerProtectedControlRects(composerNode, composer) {
@@ -29274,6 +29631,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             ...footerRectSnapshot(rect),
             protectedFooterControl: true,
             backgroundInfoControl: node.getAttribute?.("role") === "img",
+            submitControl: isFooterSubmitControl(node),
           });
         }
         controls.sort((left, right) => (left.left - right.left) || (left.top - right.top));
@@ -29298,26 +29656,25 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             conservative: true,
           };
         };
-        if (!controls.length) {
-          return conservativeFooterSlot();
-        }
-        const rowControls = controls.filter((rect) => (
+        const footerCandidates = controls.filter((rect) => (
           rect.top >= geometryFooterTop - 4
           && rect.bottom <= Math.min(innerHeight, composer.bottom + 8)
         ));
-        const rowTop = rowControls.length
-          ? Math.min(...rowControls.map((rect) => rect.top))
-          : Math.max(composer.top, composer.bottom - 36);
-        const rowBottom = rowControls.length
-          ? Math.max(...rowControls.map((rect) => rect.bottom))
-          : Math.min(composer.bottom, rowTop + 28);
-        const safeRowTop = Number.isFinite(rowTop) ? rowTop : Math.max(composer.top, composer.bottom - 36);
-        const safeRowBottom = Number.isFinite(rowBottom) ? rowBottom : Math.min(composer.bottom, safeRowTop + 28);
+        if (!footerCandidates.length) return conservativeFooterSlot();
+        // The footer band can also contain inline attachment and editor
+        // controls. Use one row's center, even when those sit just above it.
+        const centerY = (rect) => (rect.top + rect.bottom) / 2;
+        const lowestCenter = Math.max(...footerCandidates.map(centerY));
+        const rowControls = footerCandidates.filter((rect) => lowestCenter - centerY(rect) <= 12);
+        const reference = rowControls.findLast((rect) => rect.submitControl)
+          || rowControls.findLast((rect) => lowestCenter - centerY(rect) <= 4);
+        const rowCenter = centerY(reference);
+        const rowHeight = Math.max(28, reference.height);
         const start = composer.left + 8;
         const end = composer.right - 8;
         const padding = 8;
         const blockers = [];
-        for (const rect of controls) {
+        for (const rect of rowControls) {
           // Keep one equal breathing room on both sides of every native
           // footer control. Sixteen CSS pixels is enough to clear the icon
           // hitbox while keeping the left permission/mode gap compact.
@@ -29367,9 +29724,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           width: best.width,
           fitsMinWidth: best.width >= minWidth,
           hasBackgroundInfoControl: controls.some((rect) => rect.backgroundInfoControl === true),
-          rowTop: safeRowTop,
-          rowBottom: safeRowBottom,
-          rowHeight: Math.max(1, safeRowBottom - safeRowTop),
+          rowTop: rowCenter - rowHeight / 2,
+          rowBottom: rowCenter + rowHeight / 2,
+          rowHeight,
         };
       }
 
@@ -29440,7 +29797,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           : Math.max(1, rowBottom - rowTop);
         const top = height > PANEL.request.collapsedHeight
           ? clamp(rowBottom - height, 8, Math.max(8, innerHeight - height - 8))
-          : clamp(rowTop + ((rowHeight - height) / 2) + 1, 8, Math.max(8, innerHeight - height - 8));
+          : clamp(rowTop + ((rowHeight - height) / 2), 8, Math.max(8, innerHeight - height - 8));
         return {
           left,
           top,
@@ -30125,16 +30482,23 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && !composerNode?.contains(titleToolbarNode)) {
           window[mutationObserverName].observe(titleToolbarNode, mutationOptions);
         }
-        // Side views and tabs can resize the conversation column without a
-        // window resize. Observe anchor widths only so composer height changes
-        // while typing do not trigger panel reflow.
+        // Side views may move the anchors without resizing the window. A
+        // growing editor only needs layout when it moves the composer bottom.
         if (typeof ResizeObserver === "function") {
           let signature = horizontalLayoutSignature(headerNode, composerNode);
+          const readComposerBottom = () => Math.round(composerNode?.getBoundingClientRect().bottom || 0);
+          let composerBottom = readComposerBottom();
           window[resizeObserverName] = ctx.observers.set("layout_resize", new ResizeObserver(() => {
             if (!runtimeIsCurrent() || !ctx.lifecycle.active()) return;
             if (document.hidden) return;
             const next = horizontalLayoutSignature(headerNode, composerNode);
-            if (next === signature) return;
+            const nextBottom = readComposerBottom();
+            const footerMoved = nextBottom !== composerBottom;
+            composerBottom = nextBottom;
+            if (next === signature) {
+              if (footerMoved) scheduleForPanels(["request"]);
+              return;
+            }
             signature = next;
             invalidateHeaderAnchor();
             invalidateComposerAnchor();
@@ -32674,13 +33038,19 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       syncSettingsProviderTabNavigation();
       backgroundUsageDomain.positionSessionBackground(root);
     }, { passive: true });
+    rootScope.listen(root, "pointerover", (event) => backgroundUsageDomain.backgroundPointerOver(root, event));
+    rootScope.listen(root, "pointerout", (event) => backgroundUsageDomain.backgroundPointerOut(root, event));
     rootScope.listen(document, "pointerdown", (event) => {
-      if (!event.target?.closest?.('[data-session-background], [data-action="background-usage-open-notification"]')) {
+      if (!event.target?.closest?.('[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]')) {
         backgroundUsageDomain.closeSessionBackground(root);
+        backgroundUsageDomain.closeAmbientBackground(root);
       }
     }, true);
     rootScope.listen(document, "keydown", (event) => {
-      if (event.key !== "Escape" || !backgroundUsageDomain.closeSessionBackground(root, true)) return;
+      if (event.key !== "Escape") return;
+      const closed = backgroundUsageDomain.closeSessionBackground(root, true)
+        || backgroundUsageDomain.closeAmbientBackground(root, true);
+      if (!closed) return;
       event.preventDefault();
       event.stopPropagation();
     }, true);
@@ -33220,10 +33590,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         backgroundUsageDomain.toggleSessionBackground(root, action);
         return;
       }
-      if (action.dataset.action === "session-background-close") {
+      if (action.dataset.action === "background-usage-open-ambient") {
         event.preventDefault();
         event.stopPropagation();
-        backgroundUsageDomain.closeSessionBackground(root, true);
+        backgroundUsageDomain.toggleAmbientBackground(root, action);
+        return;
+      }
+      if (action.dataset.action === "background-ambient-open-record") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.openAmbientBackgroundRecord(root, action.dataset.eventId);
         return;
       }
       if (action.dataset.action === "session-background-open-record") {
@@ -34404,6 +34780,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       currentSession: { ...session, topDetails: next } } };
   }
 
+  function layoutConversationChanged(previous, next) {
+    const previousThread = normalizeThreadId(previous?.rendererSessionId);
+    const nextThread = normalizeThreadId(next?.rendererSessionId);
+    const sameThread = previousThread && nextThread
+      ? previousThread === nextThread
+      : normalizeThreadId(previous?.sessionId) === normalizeThreadId(next?.sessionId);
+    return !sameThread || !!previous?.newSession !== !!next?.newSession;
+  }
+
   window.__codexUsageHudUpdate = (payload) => {
     const previousState = ctx.state.read();
     const previousPayload = currentPayload() || {};
@@ -34486,7 +34871,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       syncPosition();
       if (!cachedHeaderNode || !cachedComposerNode) syncPositionSettled();
     }
-    if ("sessionSwitch" in domains && wasReady) {
+    if (hasSessionPayload && wasReady && layoutConversationChanged(previousPayload, nextPayload)) {
       invalidateHeaderAnchor();
       invalidateComposerAnchor();
       clearSessionManualGeometry();
@@ -34500,7 +34885,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   window.__codexUsageHudRemove = ({ preserveState = false } = {}) => {
     const root = document.getElementById(rootId);
     root?.querySelectorAll(".codex-usage-hud-line").forEach(cancelNumericAnimation);
-    if (root) backgroundUsageDomain.closeSessionBackground(root);
+    if (root) {
+      backgroundUsageDomain.closeSessionBackground(root);
+      backgroundUsageDomain.closeAmbientBackground(root);
+    }
     ctx.teardown.run();
     if (preserveState) {
       // Reinstallation must not make an open settings child dialog vanish.
