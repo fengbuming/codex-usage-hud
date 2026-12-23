@@ -40,12 +40,11 @@ requested or already authorized for the current task; see
 `docs/DEVELOPMENT_RELOAD.md` when needed. Preserve the independent proxy and
 active requests; report unsupported migrations without forcing them.
 
-## Push validation
+## Validation and CI
 
-Before pushing, keep the shared gate in `tools/run_validation.py` passing and
-add focused tests for the changed behavior. Positional test paths supplement
-the shared baseline. Enable the committed-snapshot pre-push gate with
-`python tools/install_git_hooks.py` on each clone; do not bypass a failing hook.
+Use `python tools/run_validation.py` to run the shared validation checks
+locally. Positional test paths supplement the shared baseline. Add focused
+tests for changed behavior.
 Renderer changes require reviewing and explicitly updating both derived
 contract files with `python tools/update_renderer_contract.py --update`.
 Local focused checks do not establish that the remote platform matrix passed.

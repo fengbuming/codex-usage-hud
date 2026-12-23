@@ -2323,7 +2323,7 @@ TEXT = r"""
             flex-direction: column;
             gap: 10px;
           }
-          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+          #${rootId} .codex-usage-hud-settings-dialog:is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) {
             --usage-blue: #80baff;
             --usage-secondary: color-mix(in srgb, var(--codex-usage-hud-text) 67%, var(--codex-usage-hud-surface));
             --usage-surface: color-mix(in srgb, var(--codex-usage-hud-header-surface) 59%, var(--codex-usage-hud-surface));
@@ -2331,28 +2331,30 @@ TEXT = r"""
             --usage-control: color-mix(in srgb, var(--codex-usage-hud-text) 8%, transparent);
             --usage-selected: color-mix(in srgb, var(--usage-blue) 18%, transparent);
             box-sizing: border-box;
-            width: min(752px, calc(100vw - 48px));
-            height: min(480px, calc(100dvh - 48px));
             border-radius: 18px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
           }
-          #${rootId}[data-theme-variant="light"] .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+            width: min(752px, calc(100vw - 48px));
+            height: min(480px, calc(100dvh - 48px));
+          }
+          #${rootId}[data-theme-variant="light"] .codex-usage-hud-settings-dialog:is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) {
             --usage-blue: #005fc3;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
             padding-block: 5px;
             background: var(--usage-surface);
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-head {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-head {
             padding-inline: 16px 12px;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) .codex-usage-hud-settings-close {
             border-radius: 50%;
             background: var(--usage-control);
             color: var(--usage-secondary);
             font-weight: 500;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close:hover { background: var(--usage-selected); }
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) .codex-usage-hud-settings-close:hover { background: var(--usage-selected); }
           #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-action {
             border-radius: 8px;
             padding-inline: 12px;
@@ -2365,17 +2367,17 @@ TEXT = r"""
           #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-status {
             color: var(--usage-secondary);
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs {
             padding-block: 4px;
             border-color: var(--usage-line);
             overflow-x: auto;
             scrollbar-width: none;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs button {
             flex: none;
             white-space: nowrap;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button[data-active="true"] {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs button[data-active="true"] {
             background: var(--usage-selected);
             border-radius: 7px;
             color: var(--usage-blue);
@@ -4508,10 +4510,11 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-settings-status[data-kind="warning"] {
             color: var(--codex-usage-hud-warning, #ffb86b);
           }
+          #${rootId} .codex-usage-hud-settings-modal:has(> [data-active-tab="storage"]) { padding: 12px; }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] {
-            width: min(980px, calc(100vw - 48px));
-            height: min(572px, calc(100vh - 48px));
-            max-height: min(572px, calc(100vh - 48px));
+            width: min(840px, calc(100vw - 24px));
+            height: min(530px, calc(100dvh - 24px));
+            max-height: min(530px, calc(100dvh - 24px));
             overflow: hidden;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-body {
@@ -4522,7 +4525,8 @@ TEXT = r"""
             display: flex;
             flex-direction: column;
           }
-          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-actions {
+          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-actions:not(:has([data-settings-status][data-kind="error"], [data-settings-status][data-kind="warning"])),
+          #${rootId} [data-active-tab="storage"] .codex-usage-hud-settings-actions > div:last-child {
             display: none;
           }
           #${rootId} .codex-usage-hud-cleanup-workspace {
@@ -4591,49 +4595,50 @@ TEXT = r"""
             scrollbar-width: thin;
           }
           #${rootId} .codex-usage-hud-cleanup-footer {
-            min-height: 50px;
+            min-height: 37px;
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            padding: 8px 13px;
-            border-top: 1px solid var(--codex-usage-hud-divider, #393b40);
-            background: #2c2d30;
+            gap: 4px 8px;
+            padding: 5px 12px;
+            border-top: 1px solid var(--usage-line);
+            background: var(--usage-surface);
           }
           #${rootId} .codex-usage-hud-cleanup-footer-meta {
             min-width: 0;
-            color: var(--codex-usage-hud-muted, #9da1a8);
+            color: var(--usage-secondary);
             font-size: 11px;
             overflow-wrap: anywhere;
           }
-          #${rootId} .codex-usage-hud-cleanup-footer-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex: 0 0 auto;
-          }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action {
+          #${rootId} .codex-usage-hud-cleanup-footer-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 8px;
-            border: 1px solid #4a4d53;
-            background: #2b2d31;
-            color: var(--codex-usage-hud-text, #f1f3f5);
-            font-size: 12px;
-            font-weight: 600;
+            gap: 5px;
+            min-height: 27px;
+            padding: 3px 8px;
+            border-radius: 7px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action[data-primary="true"],
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action:hover:not(:disabled),
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action[data-primary="true"] {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action[data-danger="true"],
+          #${rootId} .codex-usage-hud-settings-confirm-card[data-tone="danger"] .codex-usage-hud-settings-action[data-danger="true"] {
+            background: #b92f3b;
+            color: #fff;
+          }
           #${rootId} .codex-usage-hud-settings-confirm-card .codex-usage-hud-settings-action[data-primary="true"] {
             background: #3b8eea;
             border-color: #3b8eea;
-            color: #ffffff;
-          }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action[data-danger="true"],
-          #${rootId} .codex-usage-hud-settings-confirm-card[data-tone="danger"] .codex-usage-hud-settings-action[data-danger="true"] {
-            background: #c43e45;
-            border-color: #d84a51;
-            color: #ffffff;
+            color: #fff;
           }
           #${rootId} .codex-usage-hud-cleanup-icon {
             width: 16px;
@@ -4842,52 +4847,47 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-cleanup-empty-state):not(:has(> .codex-usage-hud-cleanup-scan-strip)) {
             grid-template-rows: minmax(0, 1fr);
           }
-          #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-session-selection) {
+          #${rootId} .codex-usage-hud-session-browser {
+            position: relative;
             display: flex;
             flex-direction: column;
           }
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-tools,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-selection,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-pagination,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-capability {
-            flex: 0 0 auto;
-          }
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-table {
-            flex: 1 1 auto;
-          }
           #${rootId} .codex-usage-hud-session-index-drawer {
-            min-width: 0;
-            display: grid;
-            grid-template-rows: 0fr;
-            opacity: 0;
+            position: absolute;
+            z-index: 3;
+            bottom: 44px;
+            left: 16px;
+            width: min(550px, calc(100% - 32px));
             visibility: hidden;
-            transition: grid-template-rows .22s cubic-bezier(.32, .72, .3, 1), opacity .18s ease, visibility 0s linear .22s;
+            opacity: 0;
+            transform: translateY(4px);
+            transition: opacity .15s ease, transform .15s ease, visibility 0s linear .15s;
           }
           #${rootId} .codex-usage-hud-session-index-drawer[data-open="true"] {
-            grid-template-rows: 1fr;
             opacity: 1;
             visibility: visible;
-            transition: grid-template-rows .22s cubic-bezier(.32, .72, .3, 1), opacity .18s ease, visibility 0s linear 0s;
+            transform: none;
+            transition-delay: 0s;
           }
-          #${rootId} .codex-usage-hud-session-index-drawer-inner {
-            min-width: 0;
-            min-height: 0;
-            overflow: hidden;
+          #${rootId} .codex-usage-hud-session-index-popover {
+            max-height: min(360px, calc(100dvh - 155px));
+            box-sizing: border-box;
+            overflow: auto;
           }
           #${rootId} .codex-usage-hud-session-index-coverage {
             min-width: 0;
             display: grid;
             gap: 10px;
             padding: 11px 12px 12px;
-            border: 1px solid #2b3644;
+            border: 1px solid var(--usage-line);
             border-radius: 6px;
-            background: linear-gradient(180deg, #19212b 0%, #141a22 100%);
+            background: var(--usage-surface);
             color: var(--codex-usage-hud-muted, #9da1a8);
             font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-index-coverage[data-variant="hint"] {
             gap: 8px;
-            border-color: #3d4d63;
+            border-color: var(--usage-line);
             background: rgba(94, 167, 255, .06);
           }
           #${rootId} .codex-usage-hud-session-index-notice {
@@ -4899,7 +4899,7 @@ TEXT = r"""
             border: 1px solid rgba(255, 184, 107, .28);
             border-radius: 4px;
             background: rgba(255, 184, 107, .08);
-            color: #ffd9a8;
+            color: var(--codex-usage-hud-warning);
             font-size: 10px;
           }
           #${rootId} .codex-usage-hud-session-index-notice .codex-usage-hud-cleanup-icon {
@@ -4936,17 +4936,17 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-session-index-badge[data-state="empty"] {
             border-color: #3a4250;
             background: rgba(124, 133, 146, .12);
-            color: #7c8592;
+            color: var(--usage-secondary);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="off"] {
             border-color: #434b58;
             background: rgba(169, 180, 194, .10);
-            color: #a9b4c2;
+            color: var(--usage-secondary);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="active"] {
             border-color: rgba(94, 167, 255, .42);
             background: rgba(94, 167, 255, .14);
-            color: #9ccbff;
+            color: var(--usage-blue);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="paused"] {
             border-color: rgba(255, 184, 107, .42);
@@ -4956,12 +4956,12 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-session-index-badge[data-state="ready"] {
             border-color: rgba(125, 227, 160, .38);
             background: rgba(125, 227, 160, .12);
-            color: #7de3a0;
+            color: var(--codex-usage-hud-success);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="error"] {
             border-color: rgba(255, 107, 107, .42);
             background: rgba(255, 107, 107, .12);
-            color: #ffb3a8;
+            color: var(--codex-usage-hud-error);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="active"] .codex-usage-hud-session-index-badge-dot {
             animation: codex-usage-hud-session-index-pulse 1.2s ease-in-out infinite;
@@ -4973,7 +4973,7 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-session-index-text {
             min-width: 0;
             margin: 0;
-            color: #b9cbe0;
+            color: var(--usage-secondary);
             font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-index-metrics {
@@ -4988,13 +4988,13 @@ TEXT = r"""
             text-align: right;
           }
           #${rootId} .codex-usage-hud-session-index-metric dt {
-            color: #7c8592;
+            color: var(--usage-secondary);
             font-size: 9px;
             letter-spacing: .04em;
           }
           #${rootId} .codex-usage-hud-session-index-metric dd {
             margin: 0;
-            color: #dce6f2;
+            color: var(--codex-usage-hud-text);
             font-size: 12px;
             font-weight: 700;
             font-variant-numeric: tabular-nums;
@@ -5022,7 +5022,7 @@ TEXT = r"""
             height: 6px;
             border-radius: 999px;
             overflow: hidden;
-            background: rgba(255, 255, 255, .08);
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-session-index-fill {
             height: 100%;
@@ -5067,7 +5067,7 @@ TEXT = r"""
             justify-content: space-between;
             gap: 12px;
             padding-top: 10px;
-            border-top: 1px solid rgba(255, 255, 255, .07);
+            border-top: 1px solid var(--usage-line);
           }
           #${rootId} .codex-usage-hud-session-index-actions-primary {
             min-width: 0;
@@ -5085,7 +5085,7 @@ TEXT = r"""
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            color: #9ccbff;
+            color: var(--usage-blue);
             font-size: 10px;
             white-space: nowrap;
           }
@@ -5093,9 +5093,9 @@ TEXT = r"""
             max-width: 148px;
             min-height: 25px;
             box-sizing: border-box;
-            border: 1px solid #44464c;
+            border: 1px solid var(--usage-line);
             border-radius: 5px;
-            background: #17191c;
+            background: var(--usage-control);
             color: var(--codex-usage-hud-muted, #9da1a8);
             font: inherit;
             font-size: 10px;
@@ -5121,7 +5121,7 @@ TEXT = r"""
             align-items: center;
             gap: 5px;
             min-height: 24px;
-            color: #b9cbe0;
+            color: var(--usage-secondary);
             font-size: 10px;
             white-space: nowrap;
             cursor: pointer;
@@ -5170,7 +5170,7 @@ TEXT = r"""
             outline-offset: 2px;
           }
           #${rootId} .codex-usage-hud-session-index-switch strong {
-            color: #7de3a0;
+            color: var(--codex-usage-hud-success);
             font-weight: 600;
           }
           #${rootId} .codex-usage-hud-session-index-switch input:not(:checked) ~ strong {
@@ -5182,311 +5182,312 @@ TEXT = r"""
             border: 1px solid rgba(255, 107, 107, .28);
             border-radius: 5px;
             background: rgba(255, 107, 107, .08);
-            color: #ffb3a8;
+            color: var(--codex-usage-hud-error);
             font-size: 10px;
           }
           #${rootId} .codex-usage-hud-session-index-clear:hover:not(:disabled) {
             border-color: rgba(255, 107, 107, .42);
             background: rgba(255, 107, 107, .18);
-            color: #ffd2cb;
+            color: var(--codex-usage-hud-error);
           }
           #${rootId} .codex-usage-hud-session-tools {
             min-width: 0;
-            display: grid;
-            gap: 8px;
-            padding: 10px 13px;
-            border-bottom: 1px solid var(--codex-usage-hud-divider, #393b40);
+            padding: 12px 16px 10px;
             position: relative;
-            z-index: 3;
-            overflow: visible;
+            z-index: 2;
+          }
+          #${rootId} .codex-usage-hud-session-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 1px 10px;
+            margin-bottom: 8px;
+          }
+          #${rootId} .codex-usage-hud-session-heading h2 {
+            margin: 0;
+            font-size: 24px;
+            line-height: 1.2;
+            letter-spacing: -.04em;
           }
           #${rootId} .codex-usage-hud-session-tools-primary {
-            min-width: 0;
             display: grid;
-            grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.5fr);
+            grid-template-columns: minmax(0, 1fr) auto auto auto;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
           }
-          #${rootId} .codex-usage-hud-session-index-workdir {
-            grid-column: 2;
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+          #${rootId} .codex-usage-hud-session-browser :is(button, select, input):focus-visible {
+            outline: 2px solid var(--usage-blue);
+            outline-offset: -2px;
           }
+          #${rootId} .codex-usage-hud-session-search input[type="search"]:focus-visible { outline: none; }
           #${rootId} .codex-usage-hud-session-search {
-            grid-column: 1;
             min-width: 0;
-            min-height: 32px;
+            min-height: 33px;
             display: flex;
             align-items: center;
-            gap: 8px;
-            padding: 0 10px;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            background: #111214;
+            gap: 6px;
+            padding: 0 4px 0 9px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
           }
-          #${rootId} .codex-usage-hud-session-search-meta {
-            flex: 0 0 auto;
-            color: var(--codex-usage-hud-muted, #8492a6);
-            font-size: 9px;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-search-meta[data-kind="warning"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} .codex-usage-hud-session-workdir-filter {
-            flex: 1 1 auto;
-            min-width: 0;
-          }
+          #${rootId} .codex-usage-hud-session-search:focus-within { border-color: var(--usage-blue); }
           #${rootId} .codex-usage-hud-session-search input[type="search"] {
+            flex: 1 1 0;
             min-width: 0;
-            width: 100%;
+            padding: 0;
             border: 0;
             outline: 0;
             background: transparent;
-            color: var(--codex-usage-hud-text, #e8eef7);
+            color: var(--codex-usage-hud-text);
             font: inherit;
-            font-size: 11px;
-            padding: 0;
           }
+          #${rootId} .codex-usage-hud-session-browser :is(.codex-usage-hud-session-tool, select, .codex-usage-hud-session-date-trigger),
           #${rootId} .codex-usage-hud-session-search-submit {
-            flex: 0 0 auto;
-            min-height: 26px;
+            min-width: 0;
+            min-height: 33px;
+            padding: 0 8px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-browser select {
+            max-width: 100%;
+            text-overflow: ellipsis;
+          }
+          #${rootId} .codex-usage-hud-session-browser select option { background: var(--codex-usage-hud-surface); }
+          #${rootId} .codex-usage-hud-session-tool {
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            border: 1px solid #44464c;
-            border-radius: 4px;
-            padding: 0 8px;
-            background: #1b1e23;
-            color: var(--codex-usage-hud-muted, #b7c0cc);
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-search-submit:hover { background: #252a31; color: #eef4fb; }
+          #${rootId} .codex-usage-hud-session-tool > span { color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-browser :is(.codex-usage-hud-session-tool, .codex-usage-hud-session-date-trigger):is(:hover:not(:disabled), [aria-pressed="true"], [aria-expanded="true"]) {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-tool:disabled { opacity: .5; cursor: default; }
+          #${rootId} .codex-usage-hud-session-search-submit {
+            flex: 0 0 auto;
+            min-height: 25px;
+            border-color: transparent;
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-search-submit:hover { background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-filter-summary {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            color: var(--usage-secondary);
+            font-size: 11px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-summary-clear {
+            border: 0;
+            padding: 2px 4px;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--usage-blue);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-filter-summary-clear:hover { background: var(--usage-selected); }
+          #${rootId} :is(.codex-usage-hud-session-filter-popover, .codex-usage-hud-session-index-popover) {
+            border: 1px solid var(--usage-line);
+            border-radius: 11px;
+            background: var(--codex-usage-hud-surface);
+            box-shadow: 0 11px 30px rgba(0, 0, 0, .22);
+            padding: 10px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-popover {
+            position: absolute;
+            top: calc(100% - 4px);
+            right: 16px;
+            width: min(350px, calc(100% - 32px));
+            box-sizing: border-box;
+            max-height: min(300px, calc(100dvh - 260px));
+            overflow: auto;
+          }
+          #${rootId} .codex-usage-hud-session-popover-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 5px;
+          }
+          #${rootId} .codex-usage-hud-session-popover-heading button {
+            display: grid;
+            place-items: center;
+            width: 25px;
+            height: 25px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-filter-controls {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 7px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-control label {
+            min-width: 0;
+            display: grid;
+            gap: 2px;
+            font-size: 11px;
+            color: var(--usage-secondary);
+          }
+          #${rootId} .codex-usage-hud-session-filter-control select { width: 100%; min-height: 29px; }
+          #${rootId} .codex-usage-hud-session-date-filter { margin-top: 8px; }
+          #${rootId} .codex-usage-hud-session-date-trigger {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            text-align: left;
+          }
+          #${rootId} .codex-usage-hud-session-date-trigger span {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+          #${rootId} .codex-usage-hud-session-date-trigger svg:last-child { margin-left: auto; transform: rotate(90deg); }
+          #${rootId} .codex-usage-hud-session-date-popover { display: grid; gap: 6px; padding-top: 6px; }
+          #${rootId} .codex-usage-hud-session-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+          #${rootId} .codex-usage-hud-session-date-fields label { min-width: 0; display: grid; gap: 2px; color: var(--usage-secondary); font-size: 11px; }
+          #${rootId} .codex-usage-hud-session-date-fields input {
+            box-sizing: border-box;
+            width: 100%;
+            min-width: 0;
+            min-height: 28px;
+            border: 1px solid var(--usage-line);
+            border-radius: 6px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            padding: 3px 4px;
+            font: inherit;
+          }
+          #${rootId} .codex-usage-hud-session-date-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+          #${rootId} .codex-usage-hud-session-date-presets button {
+            min-height: 25px;
+            padding: 2px 3px;
+            border: 0;
+            border-radius: 6px;
+            background: var(--usage-control);
+            color: var(--usage-blue);
+            font: inherit;
+            font-size: 11px;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-date-actions { display: flex; justify-content: flex-end; gap: 5px; }
+          #${rootId} .codex-usage-hud-session-date-error { color: var(--codex-usage-hud-warning); }
+          #${rootId} .codex-usage-hud-session-date-error:empty { display: none; }
+          #${rootId} .codex-usage-hud-session-board {
+            display: grid;
+            grid-template-columns: 156px minmax(0, 1fr) 210px;
+            min-height: 110px;
+            flex: 1 1 0;
+            overflow: hidden;
+            margin: 0 16px 10px;
+            border: 1px solid var(--usage-line);
+            border-radius: 13px;
+          }
+          #${rootId} .codex-usage-hud-session-sidebar {
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 5px;
+            min-width: 0;
+            min-height: 0;
+            padding: 7px;
+            border-right: 1px solid var(--usage-line);
+            background: var(--usage-surface);
+          }
+          #${rootId} .codex-usage-hud-session-scopes { overflow: auto; scrollbar-width: thin; }
+          #${rootId} :is(.codex-usage-hud-session-scopes, .codex-usage-hud-session-inspector) h3 {
+            margin: 3px 0 5px;
+            color: var(--usage-secondary);
+            font-size: 11px;
+            font-weight: 650;
+          }
+          #${rootId} .codex-usage-hud-session-scopes h3 { padding-inline: 5px; }
+          #${rootId} .codex-usage-hud-session-scopes button + h3 { margin-top: 11px; }
+          #${rootId} .codex-usage-hud-session-scopes button {
+            display: grid;
+            grid-template-columns: 14px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 5px;
+            width: 100%;
+            min-height: 28px;
+            padding: 0 5px;
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-scopes button:is(:hover, [aria-pressed="true"]) {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-scopes button svg { width: 14px; height: 14px; color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-scopes small { color: var(--usage-secondary); font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-session-sidebar-tools { display: grid; gap: 5px; min-width: 0; }
+          #${rootId} .codex-usage-hud-session-sidebar-tools select { font-size: 11px; min-height: 28px; padding-inline: 5px; }
+          @media (min-width: 501px) {
+            #${rootId} .codex-usage-hud-session-sidebar-tools select[data-featured-only="true"] { display: none; }
+          }
+          #${rootId} .codex-usage-hud-session-list { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
           #${rootId} .codex-usage-hud-session-index-toggle {
             flex: 0 0 auto;
+            width: 100%;
             height: 32px;
             box-sizing: border-box;
             min-height: 32px;
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            border: 1px solid #44464c;
-            border-radius: 4px;
-            padding: 0 8px;
-            background: #1b1e23;
-            color: var(--codex-usage-hud-muted, #b7c0cc);
+            border: 1px solid transparent;
+            border-radius: 7px;
+            padding: 0 5px;
+            background: transparent;
+            color: var(--usage-secondary);
             font: inherit;
-            font-size: 10px;
+            font-size: 11px;
             cursor: pointer;
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-index-toggle[aria-expanded="true"] {
-            border-color: #5ea7ff;
-            background: rgba(94, 167, 255, .12);
-            color: #dcecff;
-          }
-          #${rootId} .codex-usage-hud-session-index-toggle:hover { background: #252a31; color: #eef4fb; }
-          #${rootId} .codex-usage-hud-session-index-toggle-label {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-          }
+          #${rootId} .codex-usage-hud-session-index-toggle[aria-expanded="true"],
+          #${rootId} .codex-usage-hud-session-index-toggle:hover { background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-index-toggle-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
           #${rootId} .codex-usage-hud-session-index-toggle-track {
-            width: 34px;
+            width: 24px;
             height: 4px;
-            flex: 0 0 34px;
+            flex: 0 0 24px;
             overflow: hidden;
             border-radius: 999px;
-            background: rgba(255, 255, 255, .12);
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-session-index-toggle-fill {
             display: block;
             height: 100%;
             border-radius: inherit;
-            background: linear-gradient(90deg, #5ea7ff, #9ccbff);
+            background: var(--usage-blue);
             transition: width .28s ease;
-            position: relative;
-            overflow: hidden;
           }
           #${rootId} .codex-usage-hud-session-index-toggle-fill[data-indeterminate="true"] {
-            width: 38% !important;
             animation: codex-usage-hud-session-index-indet 1.35s ease-in-out infinite;
-          }
-          #${rootId} .codex-usage-hud-session-date-filter {
-            grid-column: 3;
-            position: relative;
-            min-width: 0;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger,
-          #${rootId} .codex-usage-hud-session-filter-control select {
-            min-width: 0;
-            min-height: 32px;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #17191c;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger {
-            width: 100%;
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            padding: 0 9px;
-            text-align: left;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger > span {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger .codex-usage-hud-cleanup-icon:last-child {
-            margin-left: auto;
-            transform: rotate(90deg);
-          }
-          #${rootId} .codex-usage-hud-session-date-filter[data-open="true"] .codex-usage-hud-session-date-trigger {
-            border-color: #4c78a9;
-            color: #c7e0ff;
-            background: #192631;
-          }
-          #${rootId} .codex-usage-hud-session-date-popover {
-            position: absolute;
-            top: calc(100% + 7px);
-            right: 0;
-            z-index: 4;
-            width: min(470px, calc(100vw - 44px));
-            display: grid;
-            gap: 10px;
-            padding: 11px;
-            border: 1px solid #46586d;
-            border-radius: 6px;
-            background: #171b20;
-            box-shadow: 0 14px 28px rgba(0, 0, 0, .32);
-          }
-          #${rootId} .codex-usage-hud-session-date-fields {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-            gap: 7px;
-            align-items: end;
-          }
-          #${rootId} .codex-usage-hud-session-date-fields label {
-            min-width: 0;
-            display: grid;
-            gap: 5px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-date-fields input {
-            min-width: 0;
-            height: 31px;
-            box-sizing: border-box;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #111214;
-            color: var(--codex-usage-hud-text, #e8eef7);
-            padding: 3px 6px;
-            font: 10px Consolas, "Cascadia Mono", ui-monospace, monospace;
-          }
-          #${rootId} .codex-usage-hud-session-date-separator {
-            padding-bottom: 8px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-          }
-          #${rootId} .codex-usage-hud-session-date-presets {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 6px;
-          }
-          #${rootId} .codex-usage-hud-session-date-presets button,
-          #${rootId} .codex-usage-hud-session-filter-summary-clear {
-            min-height: 28px;
-            border: 0;
-            border-radius: 5px;
-            background: #272a2e;
-            color: #9ccbff;
-            padding: 4px 8px;
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
-          }
-          #${rootId} .codex-usage-hud-session-date-actions {
-            display: flex;
-            justify-content: flex-end;
-            gap: 7px;
-          }
-          #${rootId} .codex-usage-hud-session-date-error {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-controls {
-            min-width: 0;
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 6px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control {
-            min-width: 0;
-            display: grid;
-            gap: 3px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control label {
-            min-width: 0;
-            display: grid;
-            gap: 3px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control label > span {
-            overflow: hidden;
-            color: var(--codex-usage-hud-muted, #8492a6);
-            font-size: 9px;
-            font-weight: 650;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control select {
-            width: 100%;
-            padding: 4px 7px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary {
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-tags {
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 5px;
-            overflow: auto hidden;
-            scrollbar-width: none;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-tags::-webkit-scrollbar { display: none; }
-          #${rootId} .codex-usage-hud-session-filter-summary-tag {
-            flex: 0 0 auto;
-            max-width: 220px;
-            overflow: hidden;
-            border: 1px solid #405267;
-            border-radius: 999px;
-            color: #a9d1ff;
-            padding: 3px 7px;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-clear {
-            flex: 0 0 auto;
-            min-height: 23px;
-            padding: 2px 7px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
           }
           #${rootId} .codex-usage-hud-session-selection {
             min-width: 0;
@@ -5495,10 +5496,9 @@ TEXT = r"""
             flex-wrap: wrap;
             align-items: center;
             gap: 6px 12px;
-            border-top: 1px solid #3e4248;
-            border-bottom: 1px solid #3e4248;
-            padding: 7px 13px;
-            font-size: 10px;
+            border-top: 1px solid var(--usage-line);
+            padding: 4px 12px;
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-selection > label {
             display: flex;
@@ -5532,7 +5532,7 @@ TEXT = r"""
             padding: 2px 0;
             border: 0;
             background: transparent;
-            color: #9ccbff;
+            color: var(--usage-blue);
             font: inherit;
             text-align: left;
             overflow-wrap: anywhere;
@@ -5546,7 +5546,7 @@ TEXT = r"""
             cursor: default;
           }
           #${rootId} .codex-usage-hud-session-selection-actions button:focus-visible {
-            outline: 2px solid #9ccbff;
+            outline: 2px solid var(--usage-blue);
             outline-offset: 3px;
           }
           #${rootId} .codex-usage-hud-session-table {
@@ -5566,12 +5566,12 @@ TEXT = r"""
             min-width: 0;
             display: flex;
             align-items: center;
-            justify-content: flex-end;
-            gap: 9px;
-            padding: 7px 13px;
-            border-top: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 3px 8px;
+            border-top: 1px solid var(--usage-line);
+            color: var(--usage-secondary);
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-pagination > span {
             min-width: 0;
@@ -5585,22 +5585,21 @@ TEXT = r"""
             flex: 0 0 auto;
           }
           #${rootId} .codex-usage-hud-session-pagination button {
-            width: 27px;
-            height: 27px;
+            width: 24px;
+            height: 24px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             padding: 0;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #17191c;
-            color: #b9c5d3;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--usage-secondary);
             cursor: pointer;
           }
           #${rootId} .codex-usage-hud-session-pagination button:hover:not(:disabled) {
-            border-color: #5a7898;
-            color: #e8eef7;
-            background: #202a34;
+            color: var(--usage-blue);
+            background: var(--usage-selected);
           }
           #${rootId} .codex-usage-hud-session-pagination button:focus-visible {
             outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
@@ -5617,207 +5616,168 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-session-page-prev {
             transform: rotate(180deg);
           }
-          #${rootId} .codex-usage-hud-session-head,
-          #${rootId} .codex-usage-hud-session-row {
+          #${rootId} :is(.codex-usage-hud-session-head, .codex-usage-hud-session-row) {
             display: grid;
-            grid-template-columns: 28px minmax(0, 1.35fr) minmax(0, .9fr) 88px 72px 82px;
-            grid-template-areas: "check title workdir time status size";
-            gap: 9px;
+            grid-template-columns: minmax(0, 1fr) 57px 13px;
             align-items: center;
-            padding: 0 13px;
+            gap: 6px;
+            padding: 0 10px;
             min-width: 0;
+            border-bottom: 1px solid var(--usage-line);
+          }
+          #${rootId} .codex-usage-hud-session-board[data-selecting="true"] :is(.codex-usage-hud-session-head, .codex-usage-hud-session-row) {
+            grid-template-columns: 17px minmax(0, 1fr) 57px 13px;
           }
           #${rootId} .codex-usage-hud-session-head {
-            min-height: 31px;
-            color: #73777f;
-            font-size: 10px;
-            border-bottom: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            background: #1c1d1f;
-            position: sticky;
-            top: 0;
-            z-index: 1;
-          }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(1),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(1) { grid-area: check; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(2),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(2) { grid-area: title; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(3),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(3) { grid-area: workdir; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(4),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(4) { grid-area: time; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(5),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(5) { grid-area: status; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(6),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(6) { grid-area: size; }
-          #${rootId} .codex-usage-hud-session-head span:last-child,
-          #${rootId} .codex-usage-hud-session-size { text-align: right; }
-          #${rootId} .codex-usage-hud-session-row {
-            min-height: 54px;
-            border-bottom: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-          }
-          #${rootId} .codex-usage-hud-session-row[data-selected="true"] { background: #172331; }
-          #${rootId} .codex-usage-hud-session-row[data-selectable="false"] { opacity: .55; }
-          #${rootId} .codex-usage-hud-session-row input[type="checkbox"] {
-            width: 15px;
-            height: 15px;
-            margin: 0;
-            accent-color: #3b8eea;
-          }
-          #${rootId} .codex-usage-hud-session-select {
-            display: flex;
-            align-items: center;
-          }
-          #${rootId} .codex-usage-hud-session-title {
-            min-width: 0;
-          }
-          #${rootId} .codex-usage-hud-session-title strong,
-          #${rootId} .codex-usage-hud-session-workdir,
-          #${rootId} .codex-usage-hud-session-title > span {
-            display: block;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-title strong {
+            min-height: 26px;
+            color: var(--usage-secondary);
             font-size: 11px;
-            font-weight: 650;
+            background: var(--usage-surface);
           }
-          #${rootId} .codex-usage-hud-session-title span {
-            margin-top: 3px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 9px;
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-secondary="true"] {
-            display: none;
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-kind="warning"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-search-hit="true"] {
-            color: #9ccbff;
-            font-size: 9px;
-          }
-          #${rootId} .codex-usage-hud-session-workdir {
-            color: #c4c7cc;
-            font-size: 10px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
+          #${rootId} .codex-usage-hud-session-head span:nth-last-child(2),
+          #${rootId} .codex-usage-hud-session-size { text-align: right; }
+          #${rootId} .codex-usage-hud-session-row { min-height: 42px; cursor: pointer; }
+          #${rootId} .codex-usage-hud-session-row:hover { background: var(--usage-control); }
+          #${rootId} .codex-usage-hud-session-row:is([data-inspected="true"], [data-selected="true"]) { background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-select { display: grid; place-items: center; min-height: 28px; cursor: pointer; }
+          #${rootId} .codex-usage-hud-session-browser input[type="checkbox"] { accent-color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-select input { width: 15px; height: 15px; margin: 0; }
+          #${rootId} .codex-usage-hud-session-title {
+            display: grid;
+            gap: 2px;
             min-width: 0;
-            max-width: 100%;
-            padding: 0;
+            min-height: 41px;
+            align-content: center;
+            padding: 4px 0;
             border: 0;
+            border-radius: 5px;
             background: transparent;
-            color: #c4c7cc;
-            cursor: pointer;
+            color: var(--codex-usage-hud-text);
             font: inherit;
             text-align: left;
+            cursor: pointer;
           }
-          #${rootId} button.codex-usage-hud-session-workdir:hover {
-            color: var(--codex-usage-hud-accent, #f3d27a);
-            text-decoration: underline;
-            text-underline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir:focus-visible {
-            outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
-            outline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir > .codex-usage-hud-cleanup-icon {
-            flex: 0 0 auto;
-            width: 12px;
-            height: 12px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir > span {
+          #${rootId} :is(.codex-usage-hud-session-scopes button span, .codex-usage-hud-session-title strong, .codex-usage-hud-session-row-meta > span, .codex-usage-hud-session-match) {
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
           }
-          #${rootId} button.codex-usage-hud-session-jump {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            flex: 0 0 auto;
-            width: 24px;
-            height: 24px;
-            margin-left: 6px;
-            padding: 0;
-            border: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            border-radius: 999px;
-            background: color-mix(in srgb, var(--codex-usage-hud-surface-soft, #2a2f3a) 80%, transparent);
-            color: #b9bcc3;
-            cursor: pointer;
-            font: inherit;
-            transition: color .12s ease, border-color .12s ease, background .12s ease, opacity .12s ease;
-            vertical-align: middle;
-          }
-          #${rootId} button.codex-usage-hud-session-jump:hover {
-            color: var(--codex-usage-hud-accent, #f3d27a);
-            border-color: color-mix(in srgb, var(--codex-usage-hud-accent, #f3d27a) 55%, transparent);
-          }
-          #${rootId} button.codex-usage-hud-session-jump:focus-visible {
-            outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
-            outline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-jump[disabled] {
-            cursor: progress;
-            opacity: .55;
-          }
-          #${rootId} button.codex-usage-hud-session-jump[data-kind="fallback"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} button.codex-usage-hud-session-jump > .codex-usage-hud-cleanup-icon {
-            width: 12px;
-            height: 12px;
-          }
-          @keyframes codex-usage-hud-session-jump-spin {
-            from { transform: rotate(0deg); }
-            to { transform: rotate(360deg); }
-          }
-          #${rootId} button.codex-usage-hud-session-jump.codex-usage-hud-session-jump-inflight > .codex-usage-hud-cleanup-icon {
-            animation: codex-usage-hud-session-jump-spin 0.9s linear infinite;
-          }
-          #${rootId} .codex-usage-hud-session-cell {
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-size {
-            text-align: right;
-            color: #c7cad0;
-            font-size: 10px;
-            font-variant-numeric: tabular-nums;
-          }
-          #${rootId} .codex-usage-hud-session-badge {
-            min-height: 22px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            padding: 0 7px;
-            border: 1px solid #4a4d53;
-            border-radius: 999px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 9px;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-status-cell {
+          #${rootId} .codex-usage-hud-session-row-meta { display: flex; align-items: center; gap: 4px; color: var(--usage-secondary); font-size: 11px; }
+          #${rootId} .codex-usage-hud-session-row-meta > span:first-child:not(:last-child) { max-width: 45%; }
+          #${rootId} .codex-usage-hud-session-row-meta svg { width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }
+          #${rootId} .codex-usage-hud-session-size { color: var(--usage-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-session-row-chevron { color: var(--usage-secondary); width: 12px; height: 12px; }
+          #${rootId} .codex-usage-hud-session-match { color: var(--usage-blue); font-size: 10px; }
+          #${rootId} .codex-usage-hud-session-inspector {
             min-width: 0;
+            min-height: 0;
+            overflow: auto;
+            scrollbar-width: thin;
+            padding: 9px 11px;
+            border-left: 1px solid var(--usage-line);
+            background: var(--usage-surface);
+          }
+          #${rootId} .codex-usage-hud-session-inspector-title {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+            font-size: 14px;
+            line-height: 1.35;
+          }
+          #${rootId} .codex-usage-hud-session-inspector-badges,
+          #${rootId} .codex-usage-hud-session-inspector-actions { display: flex; gap: 5px; align-items: center; margin-top: 6px; }
+          #${rootId} .codex-usage-hud-session-inspector-actions button,
+          #${rootId} .codex-usage-hud-session-inspector dd button,
+          #${rootId} .codex-usage-hud-session-detail-back {
+            display: inline-flex;
+            justify-content: center;
+            align-items: center;
+            gap: 5px;
+            min-height: 29px;
+            padding: 0 6px;
+            border: 0;
+            border-radius: 7px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-inspector-actions .codex-usage-hud-session-jump { min-width: 0; flex: 1; background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-inspector-actions button:hover,
+          #${rootId} .codex-usage-hud-session-inspector dd button:hover { background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-inspector-actions button:disabled { opacity: .45; cursor: default; }
+          #${rootId} .codex-usage-hud-session-inspector-actions svg,
+          #${rootId} .codex-usage-hud-session-inspector dd svg { width: 13px; height: 13px; }
+          #${rootId} .codex-usage-hud-session-inspector dl { margin: 8px 0 0; border-top: 1px solid var(--usage-line); }
+          #${rootId} .codex-usage-hud-session-inspector dl > div {
             display: flex;
             align-items: center;
-            flex-wrap: wrap;
-            gap: 4px;
+            justify-content: space-between;
+            gap: 5px;
+            min-height: 22px;
+            border-bottom: 1px solid var(--usage-line);
+            font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-session-badge[data-state="current"],
-          #${rootId} .codex-usage-hud-session-badge[data-state="running"] {
-            border-color: #356894;
-            color: #8dc7ff;
-            background: #172431;
+          #${rootId} .codex-usage-hud-session-inspector dt { flex: 0 0 auto; color: var(--usage-secondary); }
+          #${rootId} .codex-usage-hud-session-inspector dd { min-width: 0; margin: 0; text-align: right; }
+          #${rootId} .codex-usage-hud-session-inspector dd,
+          #${rootId} .codex-usage-hud-session-inspector dd > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          #${rootId} .codex-usage-hud-session-inspector dd:has(button) { display: flex; align-items: center; gap: 3px; }
+          #${rootId} .codex-usage-hud-session-inspector dd button { flex: 0 0 auto; min-height: 20px; padding: 0 3px; background: transparent; }
+          #${rootId} .codex-usage-hud-session-inspector dd button[data-copied="true"] { color: var(--codex-usage-hud-success); background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-inspector p { margin: 6px 0 0; color: var(--usage-secondary); font-size: 11px; overflow-wrap: anywhere; }
+          #${rootId} .codex-usage-hud-session-detail-back { display: none; }
+          #${rootId} .codex-usage-hud-session-badge {
+            display: inline-flex;
+            align-items: center;
+            min-height: 16px;
+            padding: 0 4px;
+            border-radius: 5px;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
+            font-size: 10px;
+            white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-badge[data-state="archived"] {
-            border-color: #5b4b2b;
-            color: #e2bd6c;
-            background: #262116;
+          #${rootId} .codex-usage-hud-session-badge:is([data-state="current"], [data-state="running"]) {
+            color: var(--usage-blue);
+            background: var(--usage-selected);
+          }
+          @keyframes codex-usage-hud-session-jump-spin { to { transform: rotate(360deg); } }
+          #${rootId} .codex-usage-hud-session-jump-inflight > svg { animation: codex-usage-hud-session-jump-spin .9s linear infinite; }
+          @media (prefers-reduced-motion: reduce) {
+            #${rootId} .codex-usage-hud-session-index-drawer,
+            #${rootId} .codex-usage-hud-session-index-toggle-fill { transition: none; }
+            #${rootId} .codex-usage-hud-session-jump-inflight > svg { animation: none; }
+          }
+          @media (max-width: 725px) {
+            #${rootId} .codex-usage-hud-session-board { grid-template-columns: 140px minmax(0, 1fr); }
+            #${rootId} .codex-usage-hud-session-inspector { display: none; border-left: 0; }
+            #${rootId} .codex-usage-hud-session-board[data-detail-open="true"] .codex-usage-hud-session-list { display: none; }
+            #${rootId} .codex-usage-hud-session-board[data-detail-open="true"] .codex-usage-hud-session-inspector { display: block; }
+            #${rootId} .codex-usage-hud-session-detail-back { display: inline-flex; margin-bottom: 7px; color: var(--usage-blue); }
+          }
+          @media (max-width: 500px) {
+            #${rootId} .codex-usage-hud-session-tools { padding-inline: 8px; }
+            #${rootId} .codex-usage-hud-session-heading h2 { font-size: 19px; }
+            #${rootId} .codex-usage-hud-session-tools-primary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
+            #${rootId} .codex-usage-hud-session-search { grid-column: 1 / -1; }
+            #${rootId} .codex-usage-hud-session-tool { justify-content: center; }
+            #${rootId} .codex-usage-hud-session-board { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); margin-inline: 8px; }
+            #${rootId} .codex-usage-hud-session-sidebar {
+              gap: 4px;
+              padding: 4px;
+              border-right: 0;
+              border-bottom: 1px solid var(--usage-line);
+            }
+            #${rootId} .codex-usage-hud-session-scopes { display: flex; gap: 3px; scrollbar-width: none; }
+            #${rootId} .codex-usage-hud-session-scopes :is(h3, [data-session-cleanup-scope="workdir"]) { display: none; }
+            #${rootId} .codex-usage-hud-session-scopes button { width: auto; }
+            #${rootId} .codex-usage-hud-session-sidebar-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; }
+            #${rootId} .codex-usage-hud-session-sidebar-tools .codex-usage-hud-session-index-toggle { min-height: 28px; height: 28px; }
+            #${rootId} .codex-usage-hud-session-filter-popover { right: 8px; width: calc(100% - 16px); }
           }
           #${rootId} .codex-usage-hud-session-capability {
             margin: 8px 13px 0;
@@ -5832,6 +5792,8 @@ TEXT = r"""
             display: grid;
             gap: 5px;
             padding: 9px 13px;
+            max-height: 90px;
+            overflow: auto;
             border-bottom: 1px solid var(--codex-usage-hud-divider, #273241);
           }
           #${rootId} .codex-usage-hud-session-results > div {
@@ -7963,30 +7925,6 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-support-qr-grid {
               grid-template-columns: minmax(0, 1fr);
             }
-            #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] {
-              width: min(980px, calc(100vw - 48px));
-              height: min(572px, calc(100vh - 48px));
-            }
-            #${rootId} .codex-usage-hud-session-tools {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-tools-primary {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-search,
-            #${rootId} .codex-usage-hud-session-index-workdir,
-            #${rootId} .codex-usage-hud-session-date-filter {
-              grid-column: auto;
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-index-workdir {
-              flex-direction: column;
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-index-toggle,
-            #${rootId} .codex-usage-hud-session-workdir-filter {
-              width: 100%;
-            }
             #${rootId} .codex-usage-hud-session-index-head {
               grid-template-columns: auto minmax(0, 1fr);
             }
@@ -8004,23 +7942,6 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-session-index-actions-secondary {
               margin-left: 0;
               justify-content: space-between;
-            }
-            #${rootId} .codex-usage-hud-session-filters { width: 100%; }
-            #${rootId} .codex-usage-hud-session-head,
-            #${rootId} .codex-usage-hud-session-row {
-              grid-template-columns: 28px minmax(0, 1.2fr) minmax(0, .9fr) 70px 68px;
-              grid-template-areas:
-                "check title title status size"
-                "check workdir time status size";
-            }
-            #${rootId} .codex-usage-hud-session-row {
-              min-height: 54px;
-              padding-top: 8px;
-              padding-bottom: 8px;
-            }
-            #${rootId} .codex-usage-hud-session-head > :nth-child(3),
-            #${rootId} .codex-usage-hud-session-head > :nth-child(4) {
-              display: none;
             }
             #${rootId} .codex-usage-hud-insights-summary {
               grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -8160,31 +8081,6 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-cleanup-backup {
               grid-template-columns: minmax(0, 1fr);
             }
-            #${rootId} .codex-usage-hud-cleanup-footer {
-              align-items: flex-start;
-              flex-direction: column;
-            }
-            #${rootId} .codex-usage-hud-session-tools {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-tools-primary {
-              grid-template-columns: minmax(0, 1fr);
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-search,
-            #${rootId} .codex-usage-hud-session-index-workdir,
-            #${rootId} .codex-usage-hud-session-date-filter {
-              grid-column: auto;
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-index-workdir {
-              flex-direction: column;
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-index-toggle,
-            #${rootId} .codex-usage-hud-session-workdir-filter {
-              width: 100%;
-            }
             #${rootId} .codex-usage-hud-session-index-head {
               grid-template-columns: auto minmax(0, 1fr);
             }
@@ -8202,51 +8098,6 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-session-index-actions-secondary {
               margin-left: 0;
               justify-content: space-between;
-            }
-            #${rootId} .codex-usage-hud-session-date-popover {
-              left: 0;
-              right: auto;
-              width: 100%;
-              box-sizing: border-box;
-            }
-            #${rootId} .codex-usage-hud-session-filter-controls {
-              width: 100%;
-              display: grid;
-              grid-template-columns: repeat(2, minmax(0, 1fr));
-            }
-            #${rootId} .codex-usage-hud-session-filter-summary {
-              align-items: flex-start;
-              flex-direction: column;
-            }
-            #${rootId} .codex-usage-hud-session-filter-summary-tags {
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-session-selection) {
-              height: auto;
-            }
-            #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-table {
-              flex: 0 0 auto;
-              max-height: 360px;
-            }
-            #${rootId} .codex-usage-hud-session-head { display: none; }
-            #${rootId} .codex-usage-hud-session-row {
-              grid-template-columns: 28px minmax(0, 1fr) auto;
-              grid-template-areas:
-                "check title size"
-                "check status size";
-              min-height: 58px;
-              padding-top: 8px;
-              padding-bottom: 8px;
-            }
-            #${rootId} .codex-usage-hud-session-row > .codex-usage-hud-session-workdir,
-            #${rootId} .codex-usage-hud-session-cell {
-              display: none;
-            }
-            #${rootId} .codex-usage-hud-session-title span[data-secondary="true"] {
-              display: block;
-            }
-            #${rootId} .codex-usage-hud-session-status-cell {
-              justify-self: start;
             }
             #${rootId} .codex-usage-hud-session-results > div {
               align-items: flex-start;

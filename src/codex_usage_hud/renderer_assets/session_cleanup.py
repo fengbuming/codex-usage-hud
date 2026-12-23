@@ -39,6 +39,10 @@ TEXT = r"""
           calendar: '<rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
           check: '<path d="m5 12 4 4L19 6"/>',
           alert: '<path d="m21 19-9-16-9 16h18Z"/><path d="M12 9v4M12 17h.01"/>',
+          list: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h10M7 13h10M7 16h6"/>',
+          archive: '<rect x="3" y="4" width="18" height="5" rx="2"/><path d="M5 9v10h14V9M10 13h4"/>',
+          filter: '<path d="M4 6h16M7 12h10m-7 6h4"/>',
+          close: '<path d="m6 6 12 12M6 18 18 6"/>',
           chevron: '<path d="m9 18 6-6-6-6"/>',
           database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
           copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -74,13 +78,24 @@ TEXT = r"""
           (sum, item) => sum + Math.max(0, Number(item?.bytes || 0)),
           0,
         );
+        const completedCount = state === "completed" && new Set(["execute", "sessionCleanupExecute"]).has(action)
+          ? Math.max(0, Number(operation.deletedCount) || 0) : 0;
         const footerMeta = executing
           ? "正在永久删除所选会话，完成后将直接刷新当前列表"
           : (selectedCount
             ? `已选 ${selectedCount} 个会话 · 含 ${descendants} 个关联子任务 · ${storageFormatBytes(bytes)}`
-            : (scanned ? "当前/运行中会话不可选；子任务随主会话汇总" : "上次扫描：--"));
-        const footerActions = `<div class="codex-usage-hud-cleanup-footer-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-scan" ${busy ? "disabled" : ""}>${busy ? (executing ? "正在删除..." : "正在扫描...") : (scanned ? "重新扫描" : "扫描会话")}</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-preview" data-danger="true" data-size="large" ${busy || !selectedCount || sessionData?.capability?.available !== true ? "disabled" : ""}>${cleanupIconSvg("trash")}永久删除</button></div>`;
-        return `<div class="codex-usage-hud-cleanup-workspace"><div class="codex-usage-hud-cleanup-content">${sessionCleanupPanelHtml()}</div><div class="codex-usage-hud-cleanup-footer"><span class="codex-usage-hud-cleanup-footer-meta">${footerMeta}</span>${footerActions}</div></div>`;
+            : (completedCount ? `已永久删除 ${completedCount} 个会话`
+              : scanned ? "关联子任务随主会话汇总" : "尚未扫描本机会话"));
+        const selecting = sessionCleanupState.selectionMode || selectedCount > 0;
+        const footerActions = selecting
+          ? `${selectedCount ? `<button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-preview" data-danger="true" ${busy || sessionData?.capability?.available !== true ? "disabled" : ""}>${cleanupIconSvg("trash")}永久删除</button>` : ""}
+             <button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-selection-mode" ${busy ? "disabled" : ""}>完成选择</button>`
+          : `<button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-scan" ${busy ? "disabled" : ""}>${cleanupIconSvg("refresh")}${busy ? "正在扫描…" : (scanned ? "重新扫描" : "扫描会话")}</button>
+             <button type="button" class="codex-usage-hud-settings-action" data-action="settings-close" data-primary="true">关闭</button>`;
+        return `<div class="codex-usage-hud-cleanup-workspace"><div class="codex-usage-hud-cleanup-content">${sessionCleanupPanelHtml()}</div>
+          <footer class="codex-usage-hud-cleanup-footer"><span class="codex-usage-hud-cleanup-footer-meta" role="status">${footerMeta}</span>
+            <div class="codex-usage-hud-cleanup-footer-actions">${footerActions}</div>
+          </footer></div>`;
       }
 
       function sessionCleanupRows(data = sessionCleanupFromPayload(), filters = sessionCleanupState) {
@@ -240,6 +255,7 @@ TEXT = r"""
       }
 
       function sessionCleanupSelectionHtml(data, rows, pageRows, busy) {
+        if (!sessionCleanupState.selectionMode && !sessionCleanupState.selectedIds.size) return "";
         const selectable = rows.filter((item) => item?.selectable === true && item?.id);
         const pageSelectable = pageRows.filter((item) => item?.selectable === true && item?.id);
         const pageSelected = pageSelectable.filter((item) => sessionCleanupState.selectedIds.has(String(item.id))).length;
@@ -281,7 +297,7 @@ TEXT = r"""
         );
         if (next === current) return false;
         sessionCleanupState.page = next;
-        renderSettingsModal("storage");
+        sessionCleanupState.detailOpen = false;
         return true;
       }
 
@@ -370,23 +386,60 @@ TEXT = r"""
         return options.map(([value, label]) => `<option value="${escapeHtml(value)}" ${String(value) === String(selectedValue) ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
       }
 
-      function sessionCleanupWorkdirOptionHtml(data = sessionCleanupFromPayload()) {
-        const detailed = Array.isArray(sessionCleanupState.workdirOptions)
-          && sessionCleanupState.workdirOptions.some((item) => item?.path);
-        const options = detailed
-          ? sessionCleanupState.workdirOptions
-          : (Array.isArray(data?.workdirs) ? data.workdirs : []);
-        return [
+      function sessionCleanupWorkdirs(data) {
+        const options = new Map();
+        for (const item of data?.workdirs || []) {
+          if (item?.id) options.set(String(item.id), item);
+        }
+        for (const item of sessionCleanupState.workdirOptions || []) {
+          if (!item?.id) continue;
+          const id = String(item.id);
+          const inventory = options.get(id);
+          options.set(id, { ...item, ...inventory, path: item.path || inventory?.path });
+        }
+        return Array.from(options.values()).sort((left, right) =>
+          String(left.label || "").localeCompare(String(right.label || ""), "zh-CN"));
+      }
+
+      function sessionCleanupSidebarHtml(data, indexToggle) {
+        const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+        const workdirs = sessionCleanupWorkdirs(data);
+        const active = String(sessionCleanupState.workdirId || "");
+        const archive = sessionCleanupState.archive;
+        const scope = (key, label, count, icon, selected, id = "", title = label) => `
+          <button type="button" data-action="session-cleanup-scope" data-session-cleanup-scope="${key}"
+            data-session-cleanup-workdir="${escapeHtml(id)}" aria-pressed="${selected}" title="${escapeHtml(title)}">
+            ${cleanupIconSvg(icon)}<span>${escapeHtml(label)}</span><small>${count}</small>
+          </button>`;
+        const count = (item) => Math.max(0, Number(item.sessionCount) || 0);
+        const featured = workdirs.filter((item) => count(item) > 0 || String(item.id) === active)
+          .sort((left, right) => (String(right.id) === active) - (String(left.id) === active) || count(right) - count(left))
+          .slice(0, 6);
+        const workdirOptions = [
           ["", "全部工作目录"],
-          ...options.map((item) => {
-            const id = String(item?.id || "").trim();
-            const label = String(item?.label || "未命名目录").trim() || "未命名目录";
-            const path = String(item?.path || "").trim();
-            const count = Math.max(0, Number(item?.sessionCount || 0));
-            const unavailable = item?.available === false ? " · 历史目录" : "";
-            return [id, `${label}${path ? ` · ${path}` : ""}${unavailable}${count ? ` · ${count}` : ""}`];
-          }).filter(([value]) => value),
-        ].map(([value, label]) => `<option value="${escapeHtml(value)}" ${String(value) === String(sessionCleanupState.workdirId || "") ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
+          ...workdirs.map((item) => [
+            String(item.id),
+            [item.label || "未命名目录", item.path, item.available === false ? "历史目录" : "", count(item) || ""].filter(Boolean).join(" · "),
+          ]),
+        ];
+        if (active && !workdirOptions.some(([id]) => id === active)) workdirOptions.push([active, "当前工作目录"]);
+        return `<aside class="codex-usage-hud-session-sidebar" aria-label="会话分类">
+          <div class="codex-usage-hud-session-scopes">
+            <h3>会话</h3>
+            ${scope("all", "全部会话", sessions.length, "list", !active && archive === "all")}
+            ${scope("archived", "已归档", sessions.filter((item) => item?.archived === true).length, "archive", !active && archive === "archived")}
+            ${featured.length ? `<h3>工作目录</h3>${featured.map((item) => scope(
+              "workdir", item.label || "未命名目录", count(item), "folder", active === String(item.id),
+              String(item.id), item.path || item.label || "未命名目录",
+            )).join("")}` : ""}
+          </div>
+          <div class="codex-usage-hud-session-sidebar-tools">
+            <select data-session-cleanup-filter="workdirId" aria-label="工作目录" data-featured-only="${workdirOptions.length === featured.length + 1}">
+              ${sessionCleanupFilterOptionHtml(workdirOptions, active)}
+            </select>
+            ${indexToggle}
+          </div>
+        </aside>`;
       }
 
       function sessionCleanupMatchKindLabel(value) {
@@ -426,10 +479,15 @@ TEXT = r"""
       }
 
       function sessionCleanupFilterSummary(data, rows) {
-        const labels = sessionCleanupFilterLabels(data);
         const total = Array.isArray(data?.sessions) ? data.sessions.length : 0;
-        const tags = labels.map((label) => `<span class="codex-usage-hud-session-filter-summary-tag" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`).join("");
-        return `<div class="codex-usage-hud-session-filter-summary"><span>${rows.length} / ${total} 个会话</span><div class="codex-usage-hud-session-filter-summary-tags">${tags || '<span>未设置筛选</span>'}</div>${labels.length ? '<button type="button" class="codex-usage-hud-session-filter-summary-clear" data-action="session-cleanup-filters-clear">清除</button>' : ""}</div>`;
+        const labels = sessionCleanupFilterLabels(data, true);
+        const protectedCount = rows.filter((item) => item?.selectable !== true).length;
+        const filtered = labels.length > 0;
+        const count = filtered ? `${rows.length} / ${total} 个会话` : `${total} 个会话`;
+        return `<div class="codex-usage-hud-session-filter-summary" title="${escapeHtml(labels.join(" · "))}">
+          <span role="status">${count}${protectedCount ? ` · ${protectedCount} 个受保护` : ""}</span>
+          ${filtered || sessionCleanupState.sort !== "recent" ? '<button type="button" class="codex-usage-hud-session-filter-summary-clear" data-action="session-cleanup-filters-clear">清除筛选</button>' : ""}
+        </div>`;
       }
 
       function sessionCleanupStatusLabel(item) {
@@ -946,6 +1004,50 @@ TEXT = r"""
         return candidate;
       }
 
+      function sessionCleanupBadges(item, includeIdle = false) {
+        const status = String(item?.status || "idle");
+        const badge = (key, label) => `<span class="codex-usage-hud-session-badge" data-state="${escapeHtml(key)}">${escapeHtml(label)}</span>`;
+        return (includeIdle || status !== "idle" ? badge(status, sessionCleanupStatusLabel(item)) : "")
+          + (item?.archived === true && status !== "archived" ? badge("archived", "已归档") : "");
+      }
+
+      function sessionCleanupInspectorHtml(item, revision) {
+        if (!item) return '<aside class="codex-usage-hud-session-inspector" aria-label="会话详情"><p>选择一个会话查看详情</p></aside>';
+        const id = String(item.id || "");
+        const title = String(item.title || "未命名会话");
+        const workdir = String(item.workdirName || "").trim();
+        const blocked = sessionCleanupReasonLabel(item.blockedReason);
+        const fallback = sessionCleanupState.sessionJumpUnavailableIds.has(id);
+        const inflight = sessionCleanupState.sessionJumpInflight.has(id);
+        const identity = `data-session-cleanup-inventory-revision="${escapeHtml(revision)}"`;
+        const jump = id && revision ? `<button type="button" class="codex-usage-hud-session-jump${inflight ? " codex-usage-hud-session-jump-inflight" : ""}"
+          data-action="${fallback ? "session-cleanup-resume-session" : "session-cleanup-open-session"}"
+          data-session-cleanup-jump-id="${escapeHtml(id)}" ${identity} data-kind="${fallback ? "fallback" : "jump"}" ${inflight ? "disabled" : ""}>
+          ${cleanupIconSvg(fallback ? "terminal" : "external")}${fallback ? "在终端恢复" : "打开会话"}
+        </button>` : "";
+        const folder = workdir && id && revision ? `<button type="button" class="codex-usage-hud-session-workdir" data-action="session-cleanup-open-workdir"
+          data-session-cleanup-workdir-id="${escapeHtml(id)}" ${identity} aria-label="打开工作目录 ${escapeHtml(workdir)}" title="打开工作目录 ${escapeHtml(workdir)}">${cleanupIconSvg("folder")}</button>` : "";
+        const fields = [
+          ["最后活动", item.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "—"],
+          ["占用空间", storageFormatBytes(item.bytes)],
+          ["工作目录", workdir || "—"],
+          ["客户端", sessionCleanupClientLabel(item.clientKind)],
+          ["模型提供方", providerRegistryDisplayName(currentPayload()?.settings, item.modelProvider || "unknown")],
+          ["关联子任务", `${Math.max(0, Number(item.descendantCount) || 0)} 个`],
+        ];
+        return `<aside class="codex-usage-hud-session-inspector" aria-label="会话详情" data-session-cleanup-inspected="${escapeHtml(id)}">
+          <button type="button" class="codex-usage-hud-session-detail-back" data-action="session-cleanup-detail-back">${cleanupIconSvg("chevron", "codex-usage-hud-session-page-prev")}返回会话列表</button>
+          <h3>会话详情</h3><strong class="codex-usage-hud-session-inspector-title" title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
+          <div class="codex-usage-hud-session-inspector-badges">${sessionCleanupBadges(item, true)}</div>
+          <div class="codex-usage-hud-session-inspector-actions">${jump}${folder}</div>
+          <dl>${fields.map(([label, value]) => `<div><dt>${label}</dt><dd title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("")}
+            ${id ? `<div><dt>会话 ID</dt><dd title="${escapeHtml(id)}"><span>${escapeHtml(id)}</span><button type="button"
+              data-copyable="true" data-copy-text="${escapeHtml(id)}" aria-label="复制会话 ID" title="复制会话 ID">${cleanupIconSvg("copy")}</button></dd></div>` : ""}
+          </dl>
+          ${blocked ? `<p>${escapeHtml(blocked)}</p>` : ""}
+        </aside>`;
+      }
+
       function sessionCleanupPanelHtml() {
         const data = sessionCleanupFromPayload();
         const sessionIndex = sessionIndexDomainState();
@@ -971,79 +1073,46 @@ TEXT = r"""
         const capability = data?.capability && typeof data.capability === "object" ? data.capability : {};
         const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
         const rows = sessionCleanupRows(data);
-        const pageRows = sessionCleanupPageRows(data);
         const pageCount = sessionCleanupPageCount(rows.length);
-        const pageIndex = Math.min(
-          Math.max(0, Math.floor(Number(sessionCleanupState.page || 0))),
-          pageCount - 1,
-        );
+        const pageIndex = Math.min(Math.max(0, Math.floor(Number(sessionCleanupState.page || 0))), pageCount - 1);
+        sessionCleanupState.page = pageIndex;
+        const pageStart = pageIndex * SESSION_CLEANUP_PAGE_SIZE;
+        const pageRows = rows.slice(pageStart, pageStart + SESSION_CLEANUP_PAGE_SIZE);
+        const inspected = pageRows.find((item) => String(item?.id || "") === sessionCleanupState.detailId) || pageRows[0];
+        const inspectedId = String(inspected?.id || "");
+        const selecting = sessionCleanupState.selectionMode || sessionCleanupState.selectedIds.size > 0;
         const inventoryRevision = String(data?.revision || "");
         const searchResultActive = new Set(["completed", "indexing"]).has(sessionCleanupState.searchResultState)
           && !!String(sessionCleanupState.search || "").trim()
           && String(sessionCleanupState.searchResultQuery || "").trim().toLowerCase()
             === String(sessionCleanupState.search || "").trim().toLowerCase()
           && String(sessionCleanupState.searchResultRevision || "") === inventoryRevision;
-        const searchKindsById = new Map(
-          (Array.isArray(data?.search?.matchKinds) ? data.search.matchKinds : [])
-            .filter((item) => item && typeof item === "object")
-            .map((item) => [
-              String(item?.id || ""),
-              {
-                kinds: Array.isArray(item?.kinds) ? item.kinds : [],
-                score: Number(item?.score || 0),
-              },
-            ]),
-        );
+        const searchKindsById = new Map((Array.isArray(data?.search?.matchKinds) ? data.search.matchKinds : [])
+          .filter((item) => Array.isArray(item?.kinds)).map((item) => [String(item.id || ""), item.kinds]));
         const selectionHtml = sessionCleanupSelectionHtml(data, rows, pageRows, busy);
         const rowHtml = pageRows.map((item) => {
           const id = String(item?.id || "");
           const selectable = item?.selectable === true && !!id;
           const checked = selectable && sessionCleanupState.selectedIds.has(id);
-          const descendants = Math.max(0, Number(item?.descendantCount || 0));
-          const updatedAt = item?.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "--";
-          const client = sessionCleanupClientLabel(item?.clientKind);
-          const provider = providerRegistryDisplayName(currentPayload()?.settings, item?.modelProvider || "unknown");
-          const workdirName = String(item?.workdirName || "").trim();
-          const hitDetail = searchResultActive ? (searchKindsById.get(id) || {}) : {};
-          const hitKinds = Array.isArray(hitDetail) ? hitDetail : (hitDetail.kinds || []);
-          const hitLabel = hitKinds.length
-            ? `<span data-search-hit="true">${escapeHtml(hitKinds.map(sessionCleanupMatchKindLabel).join(" · "))}</span>`
-            : "";
-          const workdirButton = (position) => workdirName && id && inventoryRevision
-            ? `<button type="button" class="codex-usage-hud-session-workdir" data-action="session-cleanup-open-workdir" data-session-cleanup-workdir-id="${escapeHtml(id)}" data-session-cleanup-inventory-revision="${escapeHtml(inventoryRevision)}" data-session-cleanup-workdir-position="${escapeHtml(position)}" aria-label="打开工作目录 ${escapeHtml(workdirName)}" title="打开工作目录：${escapeHtml(workdirName)}">${cleanupIconSvg("folder")}<span>${escapeHtml(workdirName)}</span></button>`
-            : "";
-          // Once Desktop reports it no longer holds the thread the same slot
-          // becomes a terminal `codex resume` fallback instead of a dead jump.
-          const jumpUnavailable = sessionCleanupState.sessionJumpUnavailableIds.has(id);
-          const jumpInflight = sessionCleanupState.sessionJumpInflight.has(id);
-          // 悬停提示保持一行内可读；无障碍名称保留完整句子，读屏没有「悬停即读」这一步。
-          const jumpTitle = jumpUnavailable ? "跳转到会话（终端 codex resume）" : "跳转到会话";
-          const jumpLabel = jumpUnavailable
-            ? "Codex Desktop 未保留此会话，在终端用 codex resume 恢复"
-            : "在 Codex Desktop 中打开此会话";
-          const jumpKind = jumpUnavailable ? "fallback" : "jump";
-          const jumpClass = jumpInflight
-            ? `codex-usage-hud-session-jump codex-usage-hud-session-jump-inflight`
-            : `codex-usage-hud-session-jump`;
-          const jumpButton = (position) => id && inventoryRevision
-            ? `<button type="button" class="${jumpClass}" data-action="${jumpUnavailable ? "session-cleanup-resume-session" : "session-cleanup-open-session"}" data-session-cleanup-jump-id="${escapeHtml(id)}" data-session-cleanup-inventory-revision="${escapeHtml(inventoryRevision)}" data-session-cleanup-jump-position="${escapeHtml(position)}" data-kind="${jumpKind}" aria-label="${escapeHtml(jumpLabel)}" title="${escapeHtml(jumpTitle)}" ${jumpInflight ? "disabled" : ""}>${cleanupIconSvg(jumpUnavailable ? "terminal" : "external")}</button>`
-            : "";
-          const secondaryMeta = [
-            updatedAt,
-            `${client} · ${provider}`,
-            descendants ? `含 ${descendants} 个关联子任务` : "无关联子任务",
-          ].filter(Boolean).join(" · ");
-          const secondaryWorkdir = workdirButton("secondary");
-          const secondaryJump = jumpButton("secondary");
-          const secondary = `${secondaryWorkdir}${secondaryWorkdir && secondaryMeta ? " · " : ""}${escapeHtml(secondaryMeta)}${secondaryJump ? ` ${secondaryJump}` : ""}`;
-          const related = [client, provider, descendants ? `含 ${descendants} 个关联子任务` : "无关联子任务"].join(" · ");
-          const status = String(item?.status || "idle");
-          const archivedBadge = item?.archived === true && status !== "archived"
-            ? `<span class="codex-usage-hud-session-badge" data-state="archived">已归档</span>`
-            : "";
-          const workdirColumn = `<span class="codex-usage-hud-session-workdir-cell">${workdirButton("column")
-            || `<span class="codex-usage-hud-session-workdir" title="未记录工作目录">--</span>`}${jumpButton("column")}</span>`;
-          return `<div class="codex-usage-hud-session-row" data-selectable="${selectable}" data-selected="${checked}"><label class="codex-usage-hud-session-select"><input type="checkbox" data-session-cleanup-id="${escapeHtml(id)}" aria-label="选择会话 ${escapeHtml(item?.title || "未命名会话")}" ${checked ? "checked" : ""} ${selectable ? "" : "disabled"}></label><div class="codex-usage-hud-session-title"><strong title="${escapeHtml(item?.title || "未命名会话")}">${escapeHtml(item?.title || "未命名会话")}</strong>${hitLabel}<span>${escapeHtml(related)}</span><span data-secondary="true">${secondary}</span>${item?.blockedReason ? `<span data-kind="warning">${escapeHtml(sessionCleanupReasonLabel(item.blockedReason))}</span>` : ""}</div>${workdirColumn}<span class="codex-usage-hud-session-cell">${escapeHtml(updatedAt)}</span><span class="codex-usage-hud-session-status-cell"><span class="codex-usage-hud-session-badge" data-state="${escapeHtml(status)}">${escapeHtml(sessionCleanupStatusLabel(item))}</span>${archivedBadge}</span><span class="codex-usage-hud-session-size">${storageFormatBytes(item?.bytes)}</span></div>`;
+          const title = String(item?.title || "未命名会话");
+          const updatedAt = item?.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "—";
+          const workdir = String(item?.workdirName || "").trim();
+          const hitKinds = searchResultActive ? searchKindsById.get(id) || [] : [];
+          const hitLabel = hitKinds.map(sessionCleanupMatchKindLabel).join(" · ");
+          const check = !selecting ? "" : `<label class="codex-usage-hud-session-select" title="${selectable ? "选择此会话" : "此会话受保护"}">
+            <input type="checkbox" data-session-cleanup-id="${escapeHtml(id)}" aria-label="选择会话 ${escapeHtml(title)}" ${checked ? "checked" : ""} ${selectable && !busy ? "" : "disabled"}>
+          </label>`;
+          return `<div class="codex-usage-hud-session-row" data-selectable="${selectable}" data-selected="${checked}" data-inspected="${id === inspectedId}">
+            ${check}<button type="button" class="codex-usage-hud-session-title" data-action="session-cleanup-details"
+              data-session-cleanup-detail-id="${escapeHtml(id)}" aria-current="${id === inspectedId}" title="${escapeHtml(title)}">
+              <strong>${escapeHtml(title)}</strong>
+              <span class="codex-usage-hud-session-row-meta">
+                ${workdir ? `<span title="${escapeHtml(workdir)}">${cleanupIconSvg("folder")}${escapeHtml(workdir)}</span><span aria-hidden="true">·</span>` : ""}
+                <span>${escapeHtml(updatedAt)}</span>${sessionCleanupBadges(item)}
+              </span>
+              ${hitLabel ? `<span class="codex-usage-hud-session-match" title="命中 ${escapeHtml(hitLabel)}">命中 ${escapeHtml(hitLabel)}</span>` : ""}
+            </button><span class="codex-usage-hud-session-size">${storageFormatBytes(item?.bytes)}</span>${cleanupIconSvg("chevron", "codex-usage-hud-session-row-chevron")}
+          </div>`;
         }).join("");
         const results = Array.isArray(operation?.results) ? operation.results : [];
         const showResultDetails = results.length > 0 && state !== "completed";
@@ -1055,15 +1124,13 @@ TEXT = r"""
         const providers = Array.from(new Set(sessions.map((item) => String(item?.modelProvider || "unknown")))).sort();
         const control = (key, label, options) => `<div class="codex-usage-hud-session-filter-control"><label><span>${label}</span><select data-session-cleanup-filter="${key}" aria-label="${label}">${sessionCleanupFilterOptionHtml(options, sessionCleanupState[key])}</select></label></div>`;
         const dateError = sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd);
-        const datePopover = sessionCleanupState.datePickerOpen ? `<div class="codex-usage-hud-session-date-popover" role="dialog" aria-label="最后活动时间"><div class="codex-usage-hud-session-date-fields"><label>开始时间<input type="datetime-local" data-session-cleanup-date-start="true" value="${escapeHtml(sessionCleanupState.dateDraftStart)}"></label><span class="codex-usage-hud-session-date-separator">至</span><label>结束时间<input type="datetime-local" data-session-cleanup-date-end="true" value="${escapeHtml(sessionCleanupState.dateDraftEnd)}"></label></div><div class="codex-usage-hud-session-date-presets">${[["today", "今天"], ["7d", "近 7 天"], ["week", "本周"], ["30d", "近 30 天"], ["month", "本月"], ["older", "30 天前"]].map(([value, label]) => `<button type="button" data-action="session-cleanup-date-preset" data-session-cleanup-date-preset="${value}">${label}</button>`).join("")}</div>${dateError ? `<div class="codex-usage-hud-session-date-error">${dateError}</div>` : ""}<div class="codex-usage-hud-session-date-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-reset">清除</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-confirm" data-primary="true" ${dateError ? "disabled" : ""}>确认</button></div></div>` : "";
+        const datePopover = sessionCleanupState.datePickerOpen ? `<div class="codex-usage-hud-session-date-popover" role="group" aria-label="最后活动时间"><div class="codex-usage-hud-session-date-fields"><label>开始时间<input type="datetime-local" data-session-cleanup-date-start="true" value="${escapeHtml(sessionCleanupState.dateDraftStart)}"></label><label>结束时间<input type="datetime-local" data-session-cleanup-date-end="true" value="${escapeHtml(sessionCleanupState.dateDraftEnd)}"></label></div><div class="codex-usage-hud-session-date-presets">${[["today", "今天"], ["7d", "近 7 天"], ["week", "本周"], ["30d", "近 30 天"], ["month", "本月"], ["older", "30 天前"]].map(([value, label]) => `<button type="button" data-action="session-cleanup-date-preset" data-session-cleanup-date-preset="${value}">${label}</button>`).join("")}</div><div class="codex-usage-hud-session-date-error" role="alert">${dateError}</div><div class="codex-usage-hud-session-date-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-reset">清除</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-confirm" data-primary="true">确认</button></div></div>` : "";
         const controls = [
           control("archive", "归档状态", [["all", "全部"], ["archived", "已归档"], ["unarchived", "未归档"]]),
           control("availability", "删除状态", [["all", "全部"], ["selectable", "可永久删除"], ["protected", "受保护"], ["current", "当前会话"], ["running", "运行中"], ["unresolved", "映射无法确认"], ["unavailable", "暂不可删除"]]),
           control("clientKind", "客户端", [["all", "全部"], ["app", "Codex App"], ["cli", "CLI"], ["unknown", "来源未知"]]),
           control("modelProvider", "模型提供方", [["all", "全部"], ...providers.map((value) => [value, providerRegistryDisplayName(currentPayload()?.settings, value)])]),
-          control("sort", "排序", [["recent", "最后活动最近"], ["oldest", "最后活动最早"], ["largest", "占用最大"]]),
         ].join("");
-        const workdirControl = `<div class="codex-usage-hud-session-filter-control codex-usage-hud-session-workdir-filter"><select data-session-cleanup-filter="workdirId" aria-label="工作目录">${sessionCleanupWorkdirOptionHtml(data)}</select></div>`;
         const searchButtonLabel = sessionCleanupState.searchRequestId ? "搜索中" : "搜索";
         // PRD §6.4 / §D1: honest coverage hint. When the index does not cover
         // all history, a search that returns "no rows" must be distinguishable
@@ -1088,15 +1155,67 @@ TEXT = r"""
         // The drawer element stays mounted so the open/close transition has
         // something to animate; only its data-open flips.
         const indexBody = sessionIndexPanelHtml({ notice: coverageHint });
-        const indexVisible = Boolean(indexBody) && sessionIndexPanelVisible(Boolean(coverageHint));
-        const indexPanel = indexBody
-          ? `<div class="codex-usage-hud-session-index-drawer" data-open="${indexVisible ? "true" : "false"}"${indexVisible ? "" : " inert"}><div class="codex-usage-hud-session-index-drawer-inner">${indexBody}</div></div>`
-          : "";
+        const indexVisible = !sessionCleanupState.filtersOpen && sessionIndexPanelVisible(Boolean(coverageHint));
+        const indexPanel = `<div class="codex-usage-hud-session-index-drawer" data-open="${indexVisible}" ${indexVisible ? "" : "inert"}>
+          <div class="codex-usage-hud-session-index-popover" role="region" aria-label="搜索索引设置">
+            <div class="codex-usage-hud-session-popover-heading"><strong>搜索索引</strong><button type="button" data-action="session-index-close" aria-label="收起搜索索引">${cleanupIconSvg("close")}</button></div>
+            ${indexBody}
+          </div>
+        </div>`;
         const searchPreparing = String(sessionCleanupState.search || "").trim()
           && new Set(["pending", "indexing"]).has(sessionCleanupState.searchResultState);
         const emptyState = rowHtml ? "" : `<div class="codex-usage-hud-cleanup-empty"><div class="codex-usage-hud-cleanup-empty-mark">${cleanupIconSvg("search", "codex-usage-hud-cleanup-icon-lg")}</div><p class="codex-usage-hud-cleanup-empty-title">${searchPreparing ? "搜索索引准备中" : "当前筛选没有会话"}</p><p class="codex-usage-hud-cleanup-empty-hint">${searchPreparing ? "准备完成后将自动更新搜索结果，无需重新打开界面" : "试试调整筛选条件，或清除筛选后重新查看"}</p></div>`;
         const indexToggle = sessionIndexToggleHtml(sessionIndex, indexVisible);
-        return `<section class="codex-usage-hud-session-cleanup" aria-label="会话管理">${unavailable}<div class="codex-usage-hud-session-tools"><div class="codex-usage-hud-session-tools-primary"><div class="codex-usage-hud-session-search">${cleanupIconSvg("search")}<input type="search" data-session-cleanup-search="true" value="${escapeHtml(sessionCleanupState.searchDraft)}" placeholder="搜索会话、内容、文件或会话 ID" aria-label="搜索会话"><button type="button" class="codex-usage-hud-session-search-submit" data-action="session-cleanup-search-submit" aria-label="开始搜索">${cleanupIconSvg("search")}<span>${searchButtonLabel}</span></button></div><div class="codex-usage-hud-session-index-workdir">${indexToggle}${workdirControl}</div><div class="codex-usage-hud-session-date-filter" data-open="${sessionCleanupState.datePickerOpen}"><button type="button" class="codex-usage-hud-session-date-trigger" data-action="session-cleanup-date-toggle" aria-expanded="${sessionCleanupState.datePickerOpen ? "true" : "false"}" aria-haspopup="dialog">${cleanupIconSvg("calendar")}<span>最后活动：${escapeHtml(sessionCleanupDateRangeLabel())}</span>${cleanupIconSvg("chevron")}</button>${datePopover}</div></div>${indexPanel}<div class="codex-usage-hud-session-filter-controls">${controls}</div>${sessionCleanupFilterSummary(data, rows)}</div>${selectionHtml}<div class="codex-usage-hud-session-table"><div class="codex-usage-hud-session-head"><span aria-hidden="true"></span><span>会话</span><span aria-hidden="true"></span><span>最后活动</span><span>状态</span><span>占用</span></div>${rowHtml || emptyState}</div>${pagination}${resultHtml}</section>`;
+        const filterCount = [
+          sessionCleanupState.archive !== "all" && (sessionCleanupState.archive !== "archived" || !!sessionCleanupState.workdirId),
+          sessionCleanupState.availability !== "all",
+          sessionCleanupState.clientKind !== "all",
+          sessionCleanupState.modelProvider !== "all",
+          !!(sessionCleanupState.dateStart || sessionCleanupState.dateEnd),
+        ].filter(Boolean).length;
+        const sortOptions = [["recent", "最近活动"], ["oldest", "最早活动"], ["largest", "占用最大"]];
+        const sort = sessionCleanupFilterOptionHtml(sortOptions, sessionCleanupState.sort);
+        const filtersOpen = Boolean(sessionCleanupState.filtersOpen);
+        const filterPanel = filtersOpen ? `<div class="codex-usage-hud-session-filter-popover" id="${rootId}-session-filters" role="region" aria-label="筛选会话">
+          <div class="codex-usage-hud-session-popover-heading"><strong>筛选会话</strong><button type="button" data-action="session-cleanup-filters-toggle" aria-label="收起筛选">${cleanupIconSvg("close")}</button></div>
+          <div class="codex-usage-hud-session-filter-controls">${controls}</div>
+          <div class="codex-usage-hud-session-date-filter" data-open="${Boolean(sessionCleanupState.datePickerOpen)}">
+            <button type="button" class="codex-usage-hud-session-date-trigger" data-action="session-cleanup-date-toggle" aria-expanded="${Boolean(sessionCleanupState.datePickerOpen)}">
+              ${cleanupIconSvg("calendar")}<span>最后活动 · ${escapeHtml(sessionCleanupDateRangeLabel())}</span>${cleanupIconSvg("chevron")}
+            </button>${datePopover}
+          </div>
+        </div>` : "";
+        return `<section class="codex-usage-hud-session-cleanup codex-usage-hud-session-browser" aria-label="会话管理">
+          <header class="codex-usage-hud-session-tools">
+            <div class="codex-usage-hud-session-heading"><h2>会话管理</h2>${sessionCleanupFilterSummary(data, rows)}</div>
+            <div class="codex-usage-hud-session-tools-primary">
+              <div class="codex-usage-hud-session-search">${cleanupIconSvg("search")}
+                <input type="search" data-session-cleanup-search="true" value="${escapeHtml(sessionCleanupState.searchDraft)}" placeholder="搜索会话、内容、文件或会话 ID" aria-label="搜索会话">
+                <button type="button" class="codex-usage-hud-session-search-submit" data-action="session-cleanup-search-submit" aria-label="开始搜索">${searchButtonLabel}</button>
+              </div>
+              <button type="button" class="codex-usage-hud-session-tool" data-action="session-cleanup-filters-toggle" aria-expanded="${filtersOpen}" ${filtersOpen ? `aria-controls="${rootId}-session-filters"` : ""}>
+                ${cleanupIconSvg("filter")}筛选${filterCount ? `<span>${filterCount}</span>` : ""}
+              </button>
+              <select data-session-cleanup-filter="sort" aria-label="排序">${sort}</select>
+              <button type="button" class="codex-usage-hud-session-tool" data-action="session-cleanup-selection-mode" aria-pressed="${selecting}" ${busy ? "disabled" : ""}>
+                ${cleanupIconSvg("check")}${selecting ? "完成" : "选择"}
+              </button>
+            </div>
+            ${filterPanel}
+          </header>
+          ${unavailable}
+          <div class="codex-usage-hud-session-board" data-selecting="${selecting}" data-detail-open="${Boolean(inspectedId && sessionCleanupState.detailOpen)}">
+            ${sessionCleanupSidebarHtml(data, indexToggle)}
+            <div class="codex-usage-hud-session-list">
+              <div class="codex-usage-hud-session-table">
+                ${rowHtml ? `<div class="codex-usage-hud-session-head">${selecting ? '<span aria-hidden="true"></span>' : ""}<span>会话</span><span>占用</span><span aria-hidden="true"></span></div>${rowHtml}` : emptyState}
+              </div>
+              ${pagination}
+            </div>
+            ${sessionCleanupInspectorHtml(inspected, inventoryRevision)}
+          </div>
+          ${selectionHtml}${resultHtml}${indexPanel}
+        </section>`;
       }
 
       function captureStorageUiState() {
@@ -1107,6 +1226,12 @@ TEXT = r"""
         if (cleanupContent) cleanupContentScrollTop = cleanupContent.scrollTop;
         const sessionTable = modal?.querySelector?.(".codex-usage-hud-session-table");
         if (sessionTable) sessionTableScrollTop = sessionTable.scrollTop;
+        const sidebar = modal?.querySelector?.(".codex-usage-hud-session-scopes");
+        if (sidebar) sessionCleanupState.sidebarScrollTop = sidebar.scrollTop;
+        const inspector = modal?.querySelector?.("[data-session-cleanup-inspected]");
+        if (inspector) {
+          sessionCleanupState.inspectorScroll = { id: inspector.dataset.sessionCleanupInspected, top: inspector.scrollTop };
+        }
       }
 
       function restoreStorageUiState() {
@@ -1117,6 +1242,13 @@ TEXT = r"""
         if (cleanupContent) cleanupContent.scrollTop = cleanupContentScrollTop;
         const sessionTable = modal?.querySelector?.(".codex-usage-hud-session-table");
         if (sessionTable) sessionTable.scrollTop = sessionTableScrollTop;
+        const sidebar = modal?.querySelector?.(".codex-usage-hud-session-scopes");
+        if (sidebar) sidebar.scrollTop = sessionCleanupState.sidebarScrollTop || 0;
+        const inspector = modal?.querySelector?.("[data-session-cleanup-inspected]");
+        const inspectorScroll = sessionCleanupState.inspectorScroll;
+        if (inspector && inspectorScroll?.id === inspector.dataset.sessionCleanupInspected) {
+          inspector.scrollTop = inspectorScroll.top;
+        }
         const selectAll = modal?.querySelector?.('[data-session-cleanup-select-all="true"]');
         if (selectAll) selectAll.indeterminate = selectAll.dataset.indeterminate === "true";
       }
@@ -1129,6 +1261,19 @@ TEXT = r"""
           "data-cleanup-group-id",
           "data-item-id",
           "data-session-cleanup-id",
+          "data-session-cleanup-detail-id",
+          "data-session-cleanup-filter",
+          "data-session-cleanup-scope",
+          "data-session-cleanup-workdir",
+          "data-session-cleanup-workdir-id",
+          "data-session-cleanup-jump-id",
+          "data-session-cleanup-date-start",
+          "data-session-cleanup-date-end",
+          "data-session-cleanup-date-preset",
+          "data-session-cleanup-page-direction",
+          "data-session-index-start",
+          "data-session-index-extend",
+          "data-copy-text",
           "data-setting-key",
           "data-cleanup-backup-directory",
           "data-cleanup-consent",
@@ -1198,16 +1343,26 @@ TEXT = r"""
         return true;
       }
 
-      function refreshStoragePanelIfVisible() {
+      function refreshStoragePanelIfVisible({ resetListScroll = false, focusSelector = "" } = {}) {
         const modal = document.getElementById(settingsModalId);
         if (!modal || modal.hidden || settingsActiveTab !== "storage") return false;
         const body = modal.querySelector(".codex-usage-hud-settings-body");
         if (!body) return false;
+        if (sessionCleanupState.composingSearch && body.contains(sessionCleanupState.composingSearch)) {
+          sessionCleanupState.refreshAfterComposition = true;
+          sessionCleanupState.resetListScroll ||= resetListScroll;
+          return false;
+        }
+        sessionCleanupState.refreshAfterComposition = false;
         const focus = captureStorageFocus(body);
         captureStorageUiState();
+        if (resetListScroll || sessionCleanupState.resetListScroll) sessionTableScrollTop = 0;
+        sessionCleanupState.resetListScroll = false;
         body.innerHTML = storagePanelHtml();
         restoreStorageUiState();
         restoreStorageFocus(body, focus);
+        const focusTarget = focusSelector ? body.querySelector(focusSelector) : null;
+        if (focusTarget?.getClientRects().length && !focusTarget.disabled) focusTarget.focus({ preventScroll: true });
         // Keep the index "已用时" readout ticking while the job runs; the
         // function stops its own timer once the job leaves the running state.
         ensureSessionIndexElapsedTicker();
@@ -1265,6 +1420,7 @@ TEXT = r"""
         // controls and starts elapsed-time tracking.
         sessionCleanupState.pendingRequestId = requestId;
         sessionCleanupState.scanStartedAt = Date.now();
+        if (!transferOpen) sessionCleanupState.selectionMode = false;
         clearSessionCleanupSelection();
         sessionCleanupState.previewScope = null;
         sessionCleanupState.previewTokenShown = "";
@@ -1587,6 +1743,8 @@ TEXT = r"""
           && previousRevision !== String(data?.revision || "")
         ) {
           sessionCleanupState.page = 0;
+          sessionCleanupState.detailOpen = false;
+          sessionCleanupState.resetListScroll = true;
         }
         if (previousRevision && previousRevision !== String(data?.revision || "")) {
           clearSessionCleanupSelection();
@@ -1701,6 +1859,7 @@ TEXT = r"""
             String(operation?.action || "").toLowerCase(),
           );
         if (completedExecute && loadingRequestId && responseRequestId === loadingRequestId) {
+          if (state === "completed") sessionCleanupState.selectionMode = false;
           sessionCleanupState.previewTokenShown = "";
           closeSettingsConfirm();
         }
@@ -1753,6 +1912,7 @@ TEXT = r"""
       sessionIndexRangeLabel,
       sessionIndexProgressPercent,
       sessionIndexToggleHtml,
+      sessionIndexPanelVisible,
       sessionIndexScanMergeHtml,
       sessionIndexExtendOptions,
       sessionIndexBuildOptions,
@@ -1824,6 +1984,7 @@ TEXT = r"""
     sessionIndexRangeLabel,
     sessionIndexProgressPercent,
     sessionIndexToggleHtml,
+    sessionIndexPanelVisible,
     sessionIndexScanMergeHtml,
     sessionIndexExtendOptions,
     sessionIndexBuildOptions,

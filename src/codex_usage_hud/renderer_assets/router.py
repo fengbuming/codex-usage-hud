@@ -293,25 +293,53 @@ TEXT = r"""
     rootScope.listen(document, "change", (event) => {
       syncSessionTransferModeFromEvent(event);
     }, true);
-    const commitSessionCleanupSearch = (sessionSearch) => {
-      if (!sessionSearch || !root.contains(sessionSearch)) return false;
+    const commitSessionCleanupSearch = (sessionSearch, { debounce = false } = {}) => {
+      if (!sessionSearch || !root.contains(sessionSearch) || sessionCleanupState.composingSearch === sessionSearch) return false;
       const search = String(sessionSearch.value || "");
+      sessionCleanupState.searchDraft = search;
       if (
         search === sessionCleanupState.search
-        && !sessionCleanupState.searchRequestId
-        && !sessionCleanupSearchTimer
-        && sessionCleanupState.searchResultQuery === search
+        && ((debounce && sessionCleanupSearchTimer)
+          || (!sessionCleanupSearchTimer && sessionCleanupState.searchResultQuery === search
+            && (debounce || !sessionCleanupState.searchRequestId)))
       ) return false;
       sessionCleanupState.search = search;
-      sessionCleanupState.searchDraft = search;
       sessionCleanupState.indexPanelHidden = false;
       sessionCleanupState.page = 0;
+      sessionCleanupState.detailOpen = false;
+      sessionCleanupState.resetListScroll = true;
       clearSessionCleanupSelection();
       persistSessionCleanupFilters();
       stopSessionCleanupSearchTimer();
-      requestSessionCleanupSearch(search);
+      if (debounce) {
+        sessionCleanupSearchTimer = ctx.lifecycle.timeout(
+          "session_cleanup_search",
+          () => {
+            sessionCleanupSearchTimer = 0;
+            requestSessionCleanupSearch(search);
+          },
+          220,
+        );
+      } else {
+        requestSessionCleanupSearch(search);
+      }
       return true;
     };
+    rootScope.listen(root, "compositionstart", (event) => {
+      const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
+      if (!sessionSearch || !root.contains(sessionSearch)) return;
+      sessionCleanupState.composingSearch = sessionSearch;
+      stopSessionCleanupSearchTimer();
+    });
+    rootScope.listen(root, "compositionend", (event) => {
+      const sessionSearch = sessionCleanupState.composingSearch;
+      if (!sessionSearch || event.target !== sessionSearch) return;
+      sessionCleanupState.composingSearch = null;
+      commitSessionCleanupSearch(sessionSearch, { debounce: true });
+      // A final input event may still follow compositionend. Rebuild on the
+      // next frame so the browser can finish writing to the original input.
+      if (sessionCleanupState.refreshAfterComposition) scheduleStoragePanelRefresh();
+    });
     const commitSessionTransferSearch = (sessionSearch) => {
       if (!sessionSearch || !root.contains(sessionSearch)) return false;
       const search = String(sessionSearch.value || "");
@@ -325,7 +353,8 @@ TEXT = r"""
     rootScope.listen(root, "keydown", (event) => {
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
       if (sessionSearch && root.contains(sessionSearch)) {
-        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229
+          || sessionCleanupState.composingSearch === sessionSearch) return;
         event.preventDefault();
         commitSessionCleanupSearch(sessionSearch);
         return;
@@ -371,41 +400,18 @@ TEXT = r"""
         return;
       }
       const sessionDateStart = event.target?.closest?.('[data-session-cleanup-date-start="true"]');
-      if (sessionDateStart && root.contains(sessionDateStart)) {
-        sessionCleanupState.dateDraftStart = String(sessionDateStart.value || "");
-        return;
-      }
       const sessionDateEnd = event.target?.closest?.('[data-session-cleanup-date-end="true"]');
-      if (sessionDateEnd && root.contains(sessionDateEnd)) {
-        sessionCleanupState.dateDraftEnd = String(sessionDateEnd.value || "");
+      const sessionDateInput = sessionDateStart || sessionDateEnd;
+      if (sessionDateInput && root.contains(sessionDateInput)) {
+        const field = sessionDateStart ? "dateDraftStart" : "dateDraftEnd";
+        sessionCleanupState[field] = String(sessionDateInput.value || "");
+        const error = sessionDateInput.closest(".codex-usage-hud-session-date-popover")?.querySelector(".codex-usage-hud-session-date-error");
+        if (error) error.textContent = sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd);
         return;
       }
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
       if (sessionSearch && root.contains(sessionSearch)) {
-        const search = String(sessionSearch.value || "");
-        sessionCleanupState.searchDraft = search;
-        // IME composition emits input events before the final text is committed.
-        // Keep the input stable while composing; the final input event schedules
-        // an asynchronous indexed query without replacing the DOM node.
-        if (event.isComposing || sessionSearch.isComposing) return;
-        // Keep an unsubmitted draft separate from the active query. Storage
-        // progress updates rebuild the panel; rendering from this draft keeps
-        // the user's text and caret intact while they are still typing.
-        if (search === sessionCleanupState.search) return;
-        sessionCleanupState.search = search;
-        sessionCleanupState.indexPanelHidden = false;
-        sessionCleanupState.page = 0;
-        clearSessionCleanupSelection();
-        persistSessionCleanupFilters();
-        stopSessionCleanupSearchTimer();
-        sessionCleanupSearchTimer = ctx.lifecycle.timeout(
-          "session_cleanup_search",
-          () => {
-            sessionCleanupSearchTimer = 0;
-            requestSessionCleanupSearch(search);
-          },
-          220,
-        );
+        if (!event.isComposing) commitSessionCleanupSearch(sessionSearch, { debounce: true });
         return;
       }
       const sessionTransferSearch = event.target?.closest?.('[data-session-transfer-search="true"]');
@@ -418,8 +424,7 @@ TEXT = r"""
     });
     rootScope.listen(root, "focusout", (event) => {
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
-      // Search commits only on the dedicated button or Enter; leaving the field
-      // must not issue an unexpected query.
+      // Leaving the search field does not submit an additional query.
       if (sessionSearch && root.contains(sessionSearch)) return;
       const settingControl = event.target?.closest?.('[data-setting-key]');
       if (!settingControl || !root.contains(settingControl)) return;
@@ -440,6 +445,19 @@ TEXT = r"""
       event.stopPropagation();
       markSettingsProviderDirty();
     }, true);
+    const applySessionCleanupScope = (changes) => {
+      const previousWorkdir = sessionCleanupState.workdirId;
+      Object.assign(sessionCleanupState, changes);
+      sessionCleanupState.page = 0;
+      sessionCleanupState.detailOpen = false;
+      if (!Object.hasOwn(changes, "sort")) clearSessionCleanupSelection();
+      if (previousWorkdir !== sessionCleanupState.workdirId) {
+        stopSessionCleanupSearchTimer();
+        requestSessionCleanupSearch(sessionCleanupState.search);
+      }
+      persistSessionCleanupFilters();
+      refreshStoragePanelIfVisible({ resetListScroll: true });
+    };
     rootScope.listen(root, "change", (event) => {
       if (event.target?.matches?.("[data-usage-provider-select]")) {
         backgroundUsageDomain.selectBackgroundUsageProvider(event.target.value);
@@ -529,16 +547,7 @@ TEXT = r"""
       if (sessionFilter && root.contains(sessionFilter)) {
         const key = String(sessionFilter.dataset.sessionCleanupFilter || "");
         if (!new Set(["archive", "availability", "clientKind", "modelProvider", "sort", "workdirId"]).has(key)) return;
-        sessionCleanupState[key] = String(sessionFilter.value || "all");
-        sessionCleanupState.page = 0;
-        if (key !== "sort") clearSessionCleanupSelection();
-        persistSessionCleanupFilters();
-        if (key === "workdirId") {
-          stopSessionCleanupSearchTimer();
-          requestSessionCleanupSearch(sessionCleanupState.search);
-        } else {
-          renderSettingsModal("storage");
-        }
+        applySessionCleanupScope({ [key]: String(sessionFilter.value || (key === "workdirId" ? "" : "all")) });
         return;
       }
 
@@ -546,7 +555,7 @@ TEXT = r"""
       if (sessionSelectAll && root.contains(sessionSelectAll)) {
         if (sessionSelectAll.disabled) return;
         selectSessionCleanupPage(sessionSelectAll.checked);
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       const sessionItem = event.target?.closest?.('[data-session-cleanup-id]');
@@ -554,12 +563,13 @@ TEXT = r"""
         if (sessionItem.disabled) return;
         const id = String(sessionItem.dataset.sessionCleanupId || "");
         setSessionCleanupItemSelected(id, sessionItem.checked);
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
     });
     rootScope.listen(root, "keydown", (event) => {
       if (event.key === "Escape") {
+        if (event.isComposing || event.keyCode === 229 || sessionCleanupState.composingSearch === event.target) return;
         const modal = document.getElementById(settingsModalId);
         if (modal && !modal.hidden) {
           const codexCli = modal.querySelector('[data-codex-cli-dialog="true"]');
@@ -570,7 +580,13 @@ TEXT = r"""
           if (codexCli) closeCodexCliDialog();
           else if (sessionTransfer) closeSessionTransferDialog();
           else if (confirm) closeSettingsConfirm();
-          else closeSettingsModal();
+          else if (settingsActiveTab === "storage" && modal.querySelector('.codex-usage-hud-session-index-drawer[data-open="true"]')) {
+            modal.querySelector('[data-action="session-index-close"]')?.click();
+          } else if (settingsActiveTab === "storage" && sessionCleanupState.filtersOpen) {
+            modal.querySelector('.codex-usage-hud-session-tool[data-action="session-cleanup-filters-toggle"]')?.click();
+          } else if (settingsActiveTab === "storage" && modal.querySelector('[data-action="session-cleanup-detail-back"]')?.getClientRects().length) {
+            modal.querySelector('[data-action="session-cleanup-detail-back"]')?.click();
+          } else closeSettingsModal();
           return;
         }
       }
@@ -661,11 +677,7 @@ TEXT = r"""
       if (sessionCleanupRow && root.contains(sessionCleanupRow)) {
         const interactiveTarget = event.target?.closest?.("input, button, select, textarea, a, label");
         if (!interactiveTarget) {
-          const checkbox = sessionCleanupRow.querySelector('[data-session-cleanup-id]');
-          if (checkbox && !checkbox.disabled) {
-            event.preventDefault();
-            checkbox.click();
-          }
+          sessionCleanupRow.querySelector('[data-action="session-cleanup-details"]')?.click();
           return;
         }
       }
@@ -900,16 +912,65 @@ TEXT = r"""
         moveSessionTransferPage(action.dataset.direction === "prev" ? -1 : 1);
         return;
       }
+      if (action.dataset.action === "session-cleanup-details") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.detailId = String(action.dataset.sessionCleanupDetailId || "");
+        sessionCleanupState.detailOpen = true;
+        refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-detail-back"]' });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-detail-back") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.detailOpen = false;
+        refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-details"][aria-current="true"]' });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-scope") {
+        event.preventDefault();
+        event.stopPropagation();
+        applySessionCleanupScope({
+          archive: action.dataset.sessionCleanupScope === "archived" ? "archived" : "all",
+          workdirId: String(action.dataset.sessionCleanupWorkdir || ""),
+        });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-filters-toggle") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.filtersOpen = !sessionCleanupState.filtersOpen;
+        if (!sessionCleanupState.filtersOpen) sessionCleanupState.datePickerOpen = false;
+        refreshStoragePanelIfVisible({
+          focusSelector: sessionCleanupState.filtersOpen
+            ? '.codex-usage-hud-session-filter-popover select'
+            : '.codex-usage-hud-session-tool[data-action="session-cleanup-filters-toggle"]',
+        });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-selection-mode") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (action.disabled) return;
+        sessionCleanupState.selectionMode = !(sessionCleanupState.selectionMode || sessionCleanupState.selectedIds.size);
+        if (!sessionCleanupState.selectionMode) clearSessionCleanupSelection();
+        refreshStoragePanelIfVisible({ focusSelector: '.codex-usage-hud-session-tool[data-action="session-cleanup-selection-mode"]' });
+        return;
+      }
       if (action.dataset.action === "session-cleanup-page") {
         event.preventDefault();
         event.stopPropagation();
-        moveSessionCleanupPage(action.dataset.direction === "prev" ? -1 : 1);
+        if (moveSessionCleanupPage(action.dataset.direction === "prev" ? -1 : 1)) {
+          refreshStoragePanelIfVisible({ resetListScroll: true });
+        }
         return;
       }
       if (action.dataset.action === "session-cleanup-select-filtered") {
         event.preventDefault();
         event.stopPropagation();
-        if (!action.disabled && selectAllSessionCleanupRows()) renderSettingsModal("storage");
+        if (!action.disabled && selectAllSessionCleanupRows()) {
+          refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-preview"]:enabled' });
+        }
         return;
       }
       if (action.dataset.action === "session-cleanup-selection-clear") {
@@ -917,7 +978,7 @@ TEXT = r"""
         event.stopPropagation();
         if (action.disabled) return;
         clearSessionCleanupSelection();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ focusSelector: '[data-session-cleanup-select-all="true"]:enabled' });
         return;
       }
       if (action.dataset.action === "session-cleanup-date-toggle") {
@@ -929,7 +990,7 @@ TEXT = r"""
           sessionCleanupState.dateDraftStart = sessionCleanupState.dateStart;
           sessionCleanupState.dateDraftEnd = sessionCleanupState.dateEnd;
         }
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       if (action.dataset.action === "session-cleanup-date-preset") {
@@ -938,7 +999,7 @@ TEXT = r"""
         const range = sessionCleanupDatePresetValues(action.dataset.sessionCleanupDatePreset);
         sessionCleanupState.dateDraftStart = range.start;
         sessionCleanupState.dateDraftEnd = range.end;
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       if (action.dataset.action === "session-cleanup-date-reset") {
@@ -950,25 +1011,26 @@ TEXT = r"""
         sessionCleanupState.dateDraftEnd = "";
         sessionCleanupState.datePickerOpen = false;
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-action="session-cleanup-date-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-date-confirm") {
         event.preventDefault();
         event.stopPropagation();
         if (sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd)) {
-          renderSettingsModal("storage");
           return;
         }
         sessionCleanupState.dateStart = sessionCleanupState.dateDraftStart;
         sessionCleanupState.dateEnd = sessionCleanupState.dateDraftEnd;
         sessionCleanupState.datePickerOpen = false;
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-action="session-cleanup-date-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-filters-clear") {
@@ -979,6 +1041,7 @@ TEXT = r"""
         sessionCleanupState.indexPanelHidden = false;
         sessionCleanupState.workdirId = "";
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         sessionCleanupState.searchRequestId = "";
         sessionCleanupState.searchResultQuery = "";
         sessionCleanupState.searchResultRevision = "";
@@ -999,7 +1062,7 @@ TEXT = r"""
         sessionCleanupState.sort = "recent";
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-session-cleanup-search="true"]' });
         return;
       }
       if (action.dataset.action === "background-usage-view") {
@@ -1260,10 +1323,15 @@ TEXT = r"""
         requestSessionIndexClear();
         return;
       }
-      if (action.dataset.action === "session-index-toggle") {
+      if (["session-index-toggle", "session-index-close"].includes(action.dataset.action)) {
         event.preventDefault();
         event.stopPropagation();
-        settingsShellDomain.refreshSessionIndexIfStale?.();
+        const closing = action.dataset.action === "session-index-close";
+        if (!closing) {
+          sessionCleanupState.filtersOpen = false;
+          sessionCleanupState.datePickerOpen = false;
+          settingsShellDomain.refreshSessionIndexIfStale?.();
+        }
         const index = sessionIndexDomainState();
         const coverage = String(index?.coverage || "");
         const searchHasNoRows = Boolean(
@@ -1271,7 +1339,10 @@ TEXT = r"""
           && !sessionCleanupRows().length
           && coverage !== "full"
         );
-        if (searchHasNoRows) {
+        if (closing) {
+          sessionCleanupState.indexPanelOpen = false;
+          sessionCleanupState.indexPanelHidden = true;
+        } else if (searchHasNoRows) {
           sessionCleanupState.indexPanelHidden = !sessionCleanupState.indexPanelHidden;
         } else {
           sessionCleanupState.indexPanelOpen = !sessionCleanupState.indexPanelOpen;
@@ -1279,7 +1350,9 @@ TEXT = r"""
         }
         // Collapsing the details leaves the single warm job running while its
         // compact progress stays visible in this button.
-        refreshStoragePanelIfVisible();
+        refreshStoragePanelIfVisible({ focusSelector: sessionIndexPanelVisible(searchHasNoRows)
+          ? '[data-action="session-index-close"]'
+          : '[data-action="session-index-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-preview") {

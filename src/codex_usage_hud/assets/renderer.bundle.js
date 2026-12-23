@@ -563,6 +563,10 @@ searchResultMatches: new Set(),
 searchResultDetails: new Map(),
 searchResultTokens: [],
 page: 0,
+detailId: "",
+detailOpen: false,
+selectionMode: false,
+filtersOpen: false,
 workdirOptions: [],
 workdirOptionsRequestId: "",
 workdirOptionsRetryBlocked: false,
@@ -573,6 +577,8 @@ sessionJumpInflight: new Set(),
 sessionJumpUnavailableIds: new Set(),
 search: "",
 searchDraft: "",
+composingSearch: null,
+refreshAfterComposition: false,
 dateStart: "",
 dateEnd: "",
 dateDraftStart: "",
@@ -5838,6 +5844,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           calendar: '<rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
           check: '<path d="m5 12 4 4L19 6"/>',
           alert: '<path d="m21 19-9-16-9 16h18Z"/><path d="M12 9v4M12 17h.01"/>',
+          list: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h10M7 13h10M7 16h6"/>',
+          archive: '<rect x="3" y="4" width="18" height="5" rx="2"/><path d="M5 9v10h14V9M10 13h4"/>',
+          filter: '<path d="M4 6h16M7 12h10m-7 6h4"/>',
+          close: '<path d="m6 6 12 12M6 18 18 6"/>',
           chevron: '<path d="m9 18 6-6-6-6"/>',
           database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/>',
           copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -5873,13 +5883,24 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           (sum, item) => sum + Math.max(0, Number(item?.bytes || 0)),
           0,
         );
+        const completedCount = state === "completed" && new Set(["execute", "sessionCleanupExecute"]).has(action)
+          ? Math.max(0, Number(operation.deletedCount) || 0) : 0;
         const footerMeta = executing
           ? "正在永久删除所选会话，完成后将直接刷新当前列表"
           : (selectedCount
             ? `已选 ${selectedCount} 个会话 · 含 ${descendants} 个关联子任务 · ${storageFormatBytes(bytes)}`
-            : (scanned ? "当前/运行中会话不可选；子任务随主会话汇总" : "上次扫描：--"));
-        const footerActions = `<div class="codex-usage-hud-cleanup-footer-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-scan" ${busy ? "disabled" : ""}>${busy ? (executing ? "正在删除..." : "正在扫描...") : (scanned ? "重新扫描" : "扫描会话")}</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-preview" data-danger="true" data-size="large" ${busy || !selectedCount || sessionData?.capability?.available !== true ? "disabled" : ""}>${cleanupIconSvg("trash")}永久删除</button></div>`;
-        return `<div class="codex-usage-hud-cleanup-workspace"><div class="codex-usage-hud-cleanup-content">${sessionCleanupPanelHtml()}</div><div class="codex-usage-hud-cleanup-footer"><span class="codex-usage-hud-cleanup-footer-meta">${footerMeta}</span>${footerActions}</div></div>`;
+            : (completedCount ? `已永久删除 ${completedCount} 个会话`
+              : scanned ? "关联子任务随主会话汇总" : "尚未扫描本机会话"));
+        const selecting = sessionCleanupState.selectionMode || selectedCount > 0;
+        const footerActions = selecting
+          ? `${selectedCount ? `<button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-preview" data-danger="true" ${busy || sessionData?.capability?.available !== true ? "disabled" : ""}>${cleanupIconSvg("trash")}永久删除</button>` : ""}
+             <button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-selection-mode" ${busy ? "disabled" : ""}>完成选择</button>`
+          : `<button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-scan" ${busy ? "disabled" : ""}>${cleanupIconSvg("refresh")}${busy ? "正在扫描…" : (scanned ? "重新扫描" : "扫描会话")}</button>
+             <button type="button" class="codex-usage-hud-settings-action" data-action="settings-close" data-primary="true">关闭</button>`;
+        return `<div class="codex-usage-hud-cleanup-workspace"><div class="codex-usage-hud-cleanup-content">${sessionCleanupPanelHtml()}</div>
+          <footer class="codex-usage-hud-cleanup-footer"><span class="codex-usage-hud-cleanup-footer-meta" role="status">${footerMeta}</span>
+            <div class="codex-usage-hud-cleanup-footer-actions">${footerActions}</div>
+          </footer></div>`;
       }
 
       function sessionCleanupRows(data = sessionCleanupFromPayload(), filters = sessionCleanupState) {
@@ -6039,6 +6060,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       function sessionCleanupSelectionHtml(data, rows, pageRows, busy) {
+        if (!sessionCleanupState.selectionMode && !sessionCleanupState.selectedIds.size) return "";
         const selectable = rows.filter((item) => item?.selectable === true && item?.id);
         const pageSelectable = pageRows.filter((item) => item?.selectable === true && item?.id);
         const pageSelected = pageSelectable.filter((item) => sessionCleanupState.selectedIds.has(String(item.id))).length;
@@ -6080,7 +6102,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         );
         if (next === current) return false;
         sessionCleanupState.page = next;
-        renderSettingsModal("storage");
+        sessionCleanupState.detailOpen = false;
         return true;
       }
 
@@ -6169,23 +6191,60 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return options.map(([value, label]) => `<option value="${escapeHtml(value)}" ${String(value) === String(selectedValue) ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
       }
 
-      function sessionCleanupWorkdirOptionHtml(data = sessionCleanupFromPayload()) {
-        const detailed = Array.isArray(sessionCleanupState.workdirOptions)
-          && sessionCleanupState.workdirOptions.some((item) => item?.path);
-        const options = detailed
-          ? sessionCleanupState.workdirOptions
-          : (Array.isArray(data?.workdirs) ? data.workdirs : []);
-        return [
+      function sessionCleanupWorkdirs(data) {
+        const options = new Map();
+        for (const item of data?.workdirs || []) {
+          if (item?.id) options.set(String(item.id), item);
+        }
+        for (const item of sessionCleanupState.workdirOptions || []) {
+          if (!item?.id) continue;
+          const id = String(item.id);
+          const inventory = options.get(id);
+          options.set(id, { ...item, ...inventory, path: item.path || inventory?.path });
+        }
+        return Array.from(options.values()).sort((left, right) =>
+          String(left.label || "").localeCompare(String(right.label || ""), "zh-CN"));
+      }
+
+      function sessionCleanupSidebarHtml(data, indexToggle) {
+        const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+        const workdirs = sessionCleanupWorkdirs(data);
+        const active = String(sessionCleanupState.workdirId || "");
+        const archive = sessionCleanupState.archive;
+        const scope = (key, label, count, icon, selected, id = "", title = label) => `
+          <button type="button" data-action="session-cleanup-scope" data-session-cleanup-scope="${key}"
+            data-session-cleanup-workdir="${escapeHtml(id)}" aria-pressed="${selected}" title="${escapeHtml(title)}">
+            ${cleanupIconSvg(icon)}<span>${escapeHtml(label)}</span><small>${count}</small>
+          </button>`;
+        const count = (item) => Math.max(0, Number(item.sessionCount) || 0);
+        const featured = workdirs.filter((item) => count(item) > 0 || String(item.id) === active)
+          .sort((left, right) => (String(right.id) === active) - (String(left.id) === active) || count(right) - count(left))
+          .slice(0, 6);
+        const workdirOptions = [
           ["", "全部工作目录"],
-          ...options.map((item) => {
-            const id = String(item?.id || "").trim();
-            const label = String(item?.label || "未命名目录").trim() || "未命名目录";
-            const path = String(item?.path || "").trim();
-            const count = Math.max(0, Number(item?.sessionCount || 0));
-            const unavailable = item?.available === false ? " · 历史目录" : "";
-            return [id, `${label}${path ? ` · ${path}` : ""}${unavailable}${count ? ` · ${count}` : ""}`];
-          }).filter(([value]) => value),
-        ].map(([value, label]) => `<option value="${escapeHtml(value)}" ${String(value) === String(sessionCleanupState.workdirId || "") ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
+          ...workdirs.map((item) => [
+            String(item.id),
+            [item.label || "未命名目录", item.path, item.available === false ? "历史目录" : "", count(item) || ""].filter(Boolean).join(" · "),
+          ]),
+        ];
+        if (active && !workdirOptions.some(([id]) => id === active)) workdirOptions.push([active, "当前工作目录"]);
+        return `<aside class="codex-usage-hud-session-sidebar" aria-label="会话分类">
+          <div class="codex-usage-hud-session-scopes">
+            <h3>会话</h3>
+            ${scope("all", "全部会话", sessions.length, "list", !active && archive === "all")}
+            ${scope("archived", "已归档", sessions.filter((item) => item?.archived === true).length, "archive", !active && archive === "archived")}
+            ${featured.length ? `<h3>工作目录</h3>${featured.map((item) => scope(
+              "workdir", item.label || "未命名目录", count(item), "folder", active === String(item.id),
+              String(item.id), item.path || item.label || "未命名目录",
+            )).join("")}` : ""}
+          </div>
+          <div class="codex-usage-hud-session-sidebar-tools">
+            <select data-session-cleanup-filter="workdirId" aria-label="工作目录" data-featured-only="${workdirOptions.length === featured.length + 1}">
+              ${sessionCleanupFilterOptionHtml(workdirOptions, active)}
+            </select>
+            ${indexToggle}
+          </div>
+        </aside>`;
       }
 
       function sessionCleanupMatchKindLabel(value) {
@@ -6225,10 +6284,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       function sessionCleanupFilterSummary(data, rows) {
-        const labels = sessionCleanupFilterLabels(data);
         const total = Array.isArray(data?.sessions) ? data.sessions.length : 0;
-        const tags = labels.map((label) => `<span class="codex-usage-hud-session-filter-summary-tag" title="${escapeHtml(label)}">${escapeHtml(label)}</span>`).join("");
-        return `<div class="codex-usage-hud-session-filter-summary"><span>${rows.length} / ${total} 个会话</span><div class="codex-usage-hud-session-filter-summary-tags">${tags || '<span>未设置筛选</span>'}</div>${labels.length ? '<button type="button" class="codex-usage-hud-session-filter-summary-clear" data-action="session-cleanup-filters-clear">清除</button>' : ""}</div>`;
+        const labels = sessionCleanupFilterLabels(data, true);
+        const protectedCount = rows.filter((item) => item?.selectable !== true).length;
+        const filtered = labels.length > 0;
+        const count = filtered ? `${rows.length} / ${total} 个会话` : `${total} 个会话`;
+        return `<div class="codex-usage-hud-session-filter-summary" title="${escapeHtml(labels.join(" · "))}">
+          <span role="status">${count}${protectedCount ? ` · ${protectedCount} 个受保护` : ""}</span>
+          ${filtered || sessionCleanupState.sort !== "recent" ? '<button type="button" class="codex-usage-hud-session-filter-summary-clear" data-action="session-cleanup-filters-clear">清除筛选</button>' : ""}
+        </div>`;
       }
 
       function sessionCleanupStatusLabel(item) {
@@ -6745,6 +6809,50 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return candidate;
       }
 
+      function sessionCleanupBadges(item, includeIdle = false) {
+        const status = String(item?.status || "idle");
+        const badge = (key, label) => `<span class="codex-usage-hud-session-badge" data-state="${escapeHtml(key)}">${escapeHtml(label)}</span>`;
+        return (includeIdle || status !== "idle" ? badge(status, sessionCleanupStatusLabel(item)) : "")
+          + (item?.archived === true && status !== "archived" ? badge("archived", "已归档") : "");
+      }
+
+      function sessionCleanupInspectorHtml(item, revision) {
+        if (!item) return '<aside class="codex-usage-hud-session-inspector" aria-label="会话详情"><p>选择一个会话查看详情</p></aside>';
+        const id = String(item.id || "");
+        const title = String(item.title || "未命名会话");
+        const workdir = String(item.workdirName || "").trim();
+        const blocked = sessionCleanupReasonLabel(item.blockedReason);
+        const fallback = sessionCleanupState.sessionJumpUnavailableIds.has(id);
+        const inflight = sessionCleanupState.sessionJumpInflight.has(id);
+        const identity = `data-session-cleanup-inventory-revision="${escapeHtml(revision)}"`;
+        const jump = id && revision ? `<button type="button" class="codex-usage-hud-session-jump${inflight ? " codex-usage-hud-session-jump-inflight" : ""}"
+          data-action="${fallback ? "session-cleanup-resume-session" : "session-cleanup-open-session"}"
+          data-session-cleanup-jump-id="${escapeHtml(id)}" ${identity} data-kind="${fallback ? "fallback" : "jump"}" ${inflight ? "disabled" : ""}>
+          ${cleanupIconSvg(fallback ? "terminal" : "external")}${fallback ? "在终端恢复" : "打开会话"}
+        </button>` : "";
+        const folder = workdir && id && revision ? `<button type="button" class="codex-usage-hud-session-workdir" data-action="session-cleanup-open-workdir"
+          data-session-cleanup-workdir-id="${escapeHtml(id)}" ${identity} aria-label="打开工作目录 ${escapeHtml(workdir)}" title="打开工作目录 ${escapeHtml(workdir)}">${cleanupIconSvg("folder")}</button>` : "";
+        const fields = [
+          ["最后活动", item.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "—"],
+          ["占用空间", storageFormatBytes(item.bytes)],
+          ["工作目录", workdir || "—"],
+          ["客户端", sessionCleanupClientLabel(item.clientKind)],
+          ["模型提供方", providerRegistryDisplayName(currentPayload()?.settings, item.modelProvider || "unknown")],
+          ["关联子任务", `${Math.max(0, Number(item.descendantCount) || 0)} 个`],
+        ];
+        return `<aside class="codex-usage-hud-session-inspector" aria-label="会话详情" data-session-cleanup-inspected="${escapeHtml(id)}">
+          <button type="button" class="codex-usage-hud-session-detail-back" data-action="session-cleanup-detail-back">${cleanupIconSvg("chevron", "codex-usage-hud-session-page-prev")}返回会话列表</button>
+          <h3>会话详情</h3><strong class="codex-usage-hud-session-inspector-title" title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
+          <div class="codex-usage-hud-session-inspector-badges">${sessionCleanupBadges(item, true)}</div>
+          <div class="codex-usage-hud-session-inspector-actions">${jump}${folder}</div>
+          <dl>${fields.map(([label, value]) => `<div><dt>${label}</dt><dd title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("")}
+            ${id ? `<div><dt>会话 ID</dt><dd title="${escapeHtml(id)}"><span>${escapeHtml(id)}</span><button type="button"
+              data-copyable="true" data-copy-text="${escapeHtml(id)}" aria-label="复制会话 ID" title="复制会话 ID">${cleanupIconSvg("copy")}</button></dd></div>` : ""}
+          </dl>
+          ${blocked ? `<p>${escapeHtml(blocked)}</p>` : ""}
+        </aside>`;
+      }
+
       function sessionCleanupPanelHtml() {
         const data = sessionCleanupFromPayload();
         const sessionIndex = sessionIndexDomainState();
@@ -6770,79 +6878,46 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const capability = data?.capability && typeof data.capability === "object" ? data.capability : {};
         const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
         const rows = sessionCleanupRows(data);
-        const pageRows = sessionCleanupPageRows(data);
         const pageCount = sessionCleanupPageCount(rows.length);
-        const pageIndex = Math.min(
-          Math.max(0, Math.floor(Number(sessionCleanupState.page || 0))),
-          pageCount - 1,
-        );
+        const pageIndex = Math.min(Math.max(0, Math.floor(Number(sessionCleanupState.page || 0))), pageCount - 1);
+        sessionCleanupState.page = pageIndex;
+        const pageStart = pageIndex * SESSION_CLEANUP_PAGE_SIZE;
+        const pageRows = rows.slice(pageStart, pageStart + SESSION_CLEANUP_PAGE_SIZE);
+        const inspected = pageRows.find((item) => String(item?.id || "") === sessionCleanupState.detailId) || pageRows[0];
+        const inspectedId = String(inspected?.id || "");
+        const selecting = sessionCleanupState.selectionMode || sessionCleanupState.selectedIds.size > 0;
         const inventoryRevision = String(data?.revision || "");
         const searchResultActive = new Set(["completed", "indexing"]).has(sessionCleanupState.searchResultState)
           && !!String(sessionCleanupState.search || "").trim()
           && String(sessionCleanupState.searchResultQuery || "").trim().toLowerCase()
             === String(sessionCleanupState.search || "").trim().toLowerCase()
           && String(sessionCleanupState.searchResultRevision || "") === inventoryRevision;
-        const searchKindsById = new Map(
-          (Array.isArray(data?.search?.matchKinds) ? data.search.matchKinds : [])
-            .filter((item) => item && typeof item === "object")
-            .map((item) => [
-              String(item?.id || ""),
-              {
-                kinds: Array.isArray(item?.kinds) ? item.kinds : [],
-                score: Number(item?.score || 0),
-              },
-            ]),
-        );
+        const searchKindsById = new Map((Array.isArray(data?.search?.matchKinds) ? data.search.matchKinds : [])
+          .filter((item) => Array.isArray(item?.kinds)).map((item) => [String(item.id || ""), item.kinds]));
         const selectionHtml = sessionCleanupSelectionHtml(data, rows, pageRows, busy);
         const rowHtml = pageRows.map((item) => {
           const id = String(item?.id || "");
           const selectable = item?.selectable === true && !!id;
           const checked = selectable && sessionCleanupState.selectedIds.has(id);
-          const descendants = Math.max(0, Number(item?.descendantCount || 0));
-          const updatedAt = item?.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "--";
-          const client = sessionCleanupClientLabel(item?.clientKind);
-          const provider = providerRegistryDisplayName(currentPayload()?.settings, item?.modelProvider || "unknown");
-          const workdirName = String(item?.workdirName || "").trim();
-          const hitDetail = searchResultActive ? (searchKindsById.get(id) || {}) : {};
-          const hitKinds = Array.isArray(hitDetail) ? hitDetail : (hitDetail.kinds || []);
-          const hitLabel = hitKinds.length
-            ? `<span data-search-hit="true">${escapeHtml(hitKinds.map(sessionCleanupMatchKindLabel).join(" · "))}</span>`
-            : "";
-          const workdirButton = (position) => workdirName && id && inventoryRevision
-            ? `<button type="button" class="codex-usage-hud-session-workdir" data-action="session-cleanup-open-workdir" data-session-cleanup-workdir-id="${escapeHtml(id)}" data-session-cleanup-inventory-revision="${escapeHtml(inventoryRevision)}" data-session-cleanup-workdir-position="${escapeHtml(position)}" aria-label="打开工作目录 ${escapeHtml(workdirName)}" title="打开工作目录：${escapeHtml(workdirName)}">${cleanupIconSvg("folder")}<span>${escapeHtml(workdirName)}</span></button>`
-            : "";
-          // Once Desktop reports it no longer holds the thread the same slot
-          // becomes a terminal `codex resume` fallback instead of a dead jump.
-          const jumpUnavailable = sessionCleanupState.sessionJumpUnavailableIds.has(id);
-          const jumpInflight = sessionCleanupState.sessionJumpInflight.has(id);
-          // 悬停提示保持一行内可读；无障碍名称保留完整句子，读屏没有「悬停即读」这一步。
-          const jumpTitle = jumpUnavailable ? "跳转到会话（终端 codex resume）" : "跳转到会话";
-          const jumpLabel = jumpUnavailable
-            ? "Codex Desktop 未保留此会话，在终端用 codex resume 恢复"
-            : "在 Codex Desktop 中打开此会话";
-          const jumpKind = jumpUnavailable ? "fallback" : "jump";
-          const jumpClass = jumpInflight
-            ? `codex-usage-hud-session-jump codex-usage-hud-session-jump-inflight`
-            : `codex-usage-hud-session-jump`;
-          const jumpButton = (position) => id && inventoryRevision
-            ? `<button type="button" class="${jumpClass}" data-action="${jumpUnavailable ? "session-cleanup-resume-session" : "session-cleanup-open-session"}" data-session-cleanup-jump-id="${escapeHtml(id)}" data-session-cleanup-inventory-revision="${escapeHtml(inventoryRevision)}" data-session-cleanup-jump-position="${escapeHtml(position)}" data-kind="${jumpKind}" aria-label="${escapeHtml(jumpLabel)}" title="${escapeHtml(jumpTitle)}" ${jumpInflight ? "disabled" : ""}>${cleanupIconSvg(jumpUnavailable ? "terminal" : "external")}</button>`
-            : "";
-          const secondaryMeta = [
-            updatedAt,
-            `${client} · ${provider}`,
-            descendants ? `含 ${descendants} 个关联子任务` : "无关联子任务",
-          ].filter(Boolean).join(" · ");
-          const secondaryWorkdir = workdirButton("secondary");
-          const secondaryJump = jumpButton("secondary");
-          const secondary = `${secondaryWorkdir}${secondaryWorkdir && secondaryMeta ? " · " : ""}${escapeHtml(secondaryMeta)}${secondaryJump ? ` ${secondaryJump}` : ""}`;
-          const related = [client, provider, descendants ? `含 ${descendants} 个关联子任务` : "无关联子任务"].join(" · ");
-          const status = String(item?.status || "idle");
-          const archivedBadge = item?.archived === true && status !== "archived"
-            ? `<span class="codex-usage-hud-session-badge" data-state="archived">已归档</span>`
-            : "";
-          const workdirColumn = `<span class="codex-usage-hud-session-workdir-cell">${workdirButton("column")
-            || `<span class="codex-usage-hud-session-workdir" title="未记录工作目录">--</span>`}${jumpButton("column")}</span>`;
-          return `<div class="codex-usage-hud-session-row" data-selectable="${selectable}" data-selected="${checked}"><label class="codex-usage-hud-session-select"><input type="checkbox" data-session-cleanup-id="${escapeHtml(id)}" aria-label="选择会话 ${escapeHtml(item?.title || "未命名会话")}" ${checked ? "checked" : ""} ${selectable ? "" : "disabled"}></label><div class="codex-usage-hud-session-title"><strong title="${escapeHtml(item?.title || "未命名会话")}">${escapeHtml(item?.title || "未命名会话")}</strong>${hitLabel}<span>${escapeHtml(related)}</span><span data-secondary="true">${secondary}</span>${item?.blockedReason ? `<span data-kind="warning">${escapeHtml(sessionCleanupReasonLabel(item.blockedReason))}</span>` : ""}</div>${workdirColumn}<span class="codex-usage-hud-session-cell">${escapeHtml(updatedAt)}</span><span class="codex-usage-hud-session-status-cell"><span class="codex-usage-hud-session-badge" data-state="${escapeHtml(status)}">${escapeHtml(sessionCleanupStatusLabel(item))}</span>${archivedBadge}</span><span class="codex-usage-hud-session-size">${storageFormatBytes(item?.bytes)}</span></div>`;
+          const title = String(item?.title || "未命名会话");
+          const updatedAt = item?.updatedAt ? backgroundUsageTime(item.updatedAt, { compact: true }) : "—";
+          const workdir = String(item?.workdirName || "").trim();
+          const hitKinds = searchResultActive ? searchKindsById.get(id) || [] : [];
+          const hitLabel = hitKinds.map(sessionCleanupMatchKindLabel).join(" · ");
+          const check = !selecting ? "" : `<label class="codex-usage-hud-session-select" title="${selectable ? "选择此会话" : "此会话受保护"}">
+            <input type="checkbox" data-session-cleanup-id="${escapeHtml(id)}" aria-label="选择会话 ${escapeHtml(title)}" ${checked ? "checked" : ""} ${selectable && !busy ? "" : "disabled"}>
+          </label>`;
+          return `<div class="codex-usage-hud-session-row" data-selectable="${selectable}" data-selected="${checked}" data-inspected="${id === inspectedId}">
+            ${check}<button type="button" class="codex-usage-hud-session-title" data-action="session-cleanup-details"
+              data-session-cleanup-detail-id="${escapeHtml(id)}" aria-current="${id === inspectedId}" title="${escapeHtml(title)}">
+              <strong>${escapeHtml(title)}</strong>
+              <span class="codex-usage-hud-session-row-meta">
+                ${workdir ? `<span title="${escapeHtml(workdir)}">${cleanupIconSvg("folder")}${escapeHtml(workdir)}</span><span aria-hidden="true">·</span>` : ""}
+                <span>${escapeHtml(updatedAt)}</span>${sessionCleanupBadges(item)}
+              </span>
+              ${hitLabel ? `<span class="codex-usage-hud-session-match" title="命中 ${escapeHtml(hitLabel)}">命中 ${escapeHtml(hitLabel)}</span>` : ""}
+            </button><span class="codex-usage-hud-session-size">${storageFormatBytes(item?.bytes)}</span>${cleanupIconSvg("chevron", "codex-usage-hud-session-row-chevron")}
+          </div>`;
         }).join("");
         const results = Array.isArray(operation?.results) ? operation.results : [];
         const showResultDetails = results.length > 0 && state !== "completed";
@@ -6854,15 +6929,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const providers = Array.from(new Set(sessions.map((item) => String(item?.modelProvider || "unknown")))).sort();
         const control = (key, label, options) => `<div class="codex-usage-hud-session-filter-control"><label><span>${label}</span><select data-session-cleanup-filter="${key}" aria-label="${label}">${sessionCleanupFilterOptionHtml(options, sessionCleanupState[key])}</select></label></div>`;
         const dateError = sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd);
-        const datePopover = sessionCleanupState.datePickerOpen ? `<div class="codex-usage-hud-session-date-popover" role="dialog" aria-label="最后活动时间"><div class="codex-usage-hud-session-date-fields"><label>开始时间<input type="datetime-local" data-session-cleanup-date-start="true" value="${escapeHtml(sessionCleanupState.dateDraftStart)}"></label><span class="codex-usage-hud-session-date-separator">至</span><label>结束时间<input type="datetime-local" data-session-cleanup-date-end="true" value="${escapeHtml(sessionCleanupState.dateDraftEnd)}"></label></div><div class="codex-usage-hud-session-date-presets">${[["today", "今天"], ["7d", "近 7 天"], ["week", "本周"], ["30d", "近 30 天"], ["month", "本月"], ["older", "30 天前"]].map(([value, label]) => `<button type="button" data-action="session-cleanup-date-preset" data-session-cleanup-date-preset="${value}">${label}</button>`).join("")}</div>${dateError ? `<div class="codex-usage-hud-session-date-error">${dateError}</div>` : ""}<div class="codex-usage-hud-session-date-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-reset">清除</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-confirm" data-primary="true" ${dateError ? "disabled" : ""}>确认</button></div></div>` : "";
+        const datePopover = sessionCleanupState.datePickerOpen ? `<div class="codex-usage-hud-session-date-popover" role="group" aria-label="最后活动时间"><div class="codex-usage-hud-session-date-fields"><label>开始时间<input type="datetime-local" data-session-cleanup-date-start="true" value="${escapeHtml(sessionCleanupState.dateDraftStart)}"></label><label>结束时间<input type="datetime-local" data-session-cleanup-date-end="true" value="${escapeHtml(sessionCleanupState.dateDraftEnd)}"></label></div><div class="codex-usage-hud-session-date-presets">${[["today", "今天"], ["7d", "近 7 天"], ["week", "本周"], ["30d", "近 30 天"], ["month", "本月"], ["older", "30 天前"]].map(([value, label]) => `<button type="button" data-action="session-cleanup-date-preset" data-session-cleanup-date-preset="${value}">${label}</button>`).join("")}</div><div class="codex-usage-hud-session-date-error" role="alert">${dateError}</div><div class="codex-usage-hud-session-date-actions"><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-reset">清除</button><button type="button" class="codex-usage-hud-settings-action" data-action="session-cleanup-date-confirm" data-primary="true">确认</button></div></div>` : "";
         const controls = [
           control("archive", "归档状态", [["all", "全部"], ["archived", "已归档"], ["unarchived", "未归档"]]),
           control("availability", "删除状态", [["all", "全部"], ["selectable", "可永久删除"], ["protected", "受保护"], ["current", "当前会话"], ["running", "运行中"], ["unresolved", "映射无法确认"], ["unavailable", "暂不可删除"]]),
           control("clientKind", "客户端", [["all", "全部"], ["app", "Codex App"], ["cli", "CLI"], ["unknown", "来源未知"]]),
           control("modelProvider", "模型提供方", [["all", "全部"], ...providers.map((value) => [value, providerRegistryDisplayName(currentPayload()?.settings, value)])]),
-          control("sort", "排序", [["recent", "最后活动最近"], ["oldest", "最后活动最早"], ["largest", "占用最大"]]),
         ].join("");
-        const workdirControl = `<div class="codex-usage-hud-session-filter-control codex-usage-hud-session-workdir-filter"><select data-session-cleanup-filter="workdirId" aria-label="工作目录">${sessionCleanupWorkdirOptionHtml(data)}</select></div>`;
         const searchButtonLabel = sessionCleanupState.searchRequestId ? "搜索中" : "搜索";
         // PRD §6.4 / §D1: honest coverage hint. When the index does not cover
         // all history, a search that returns "no rows" must be distinguishable
@@ -6887,15 +6960,67 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         // The drawer element stays mounted so the open/close transition has
         // something to animate; only its data-open flips.
         const indexBody = sessionIndexPanelHtml({ notice: coverageHint });
-        const indexVisible = Boolean(indexBody) && sessionIndexPanelVisible(Boolean(coverageHint));
-        const indexPanel = indexBody
-          ? `<div class="codex-usage-hud-session-index-drawer" data-open="${indexVisible ? "true" : "false"}"${indexVisible ? "" : " inert"}><div class="codex-usage-hud-session-index-drawer-inner">${indexBody}</div></div>`
-          : "";
+        const indexVisible = !sessionCleanupState.filtersOpen && sessionIndexPanelVisible(Boolean(coverageHint));
+        const indexPanel = `<div class="codex-usage-hud-session-index-drawer" data-open="${indexVisible}" ${indexVisible ? "" : "inert"}>
+          <div class="codex-usage-hud-session-index-popover" role="region" aria-label="搜索索引设置">
+            <div class="codex-usage-hud-session-popover-heading"><strong>搜索索引</strong><button type="button" data-action="session-index-close" aria-label="收起搜索索引">${cleanupIconSvg("close")}</button></div>
+            ${indexBody}
+          </div>
+        </div>`;
         const searchPreparing = String(sessionCleanupState.search || "").trim()
           && new Set(["pending", "indexing"]).has(sessionCleanupState.searchResultState);
         const emptyState = rowHtml ? "" : `<div class="codex-usage-hud-cleanup-empty"><div class="codex-usage-hud-cleanup-empty-mark">${cleanupIconSvg("search", "codex-usage-hud-cleanup-icon-lg")}</div><p class="codex-usage-hud-cleanup-empty-title">${searchPreparing ? "搜索索引准备中" : "当前筛选没有会话"}</p><p class="codex-usage-hud-cleanup-empty-hint">${searchPreparing ? "准备完成后将自动更新搜索结果，无需重新打开界面" : "试试调整筛选条件，或清除筛选后重新查看"}</p></div>`;
         const indexToggle = sessionIndexToggleHtml(sessionIndex, indexVisible);
-        return `<section class="codex-usage-hud-session-cleanup" aria-label="会话管理">${unavailable}<div class="codex-usage-hud-session-tools"><div class="codex-usage-hud-session-tools-primary"><div class="codex-usage-hud-session-search">${cleanupIconSvg("search")}<input type="search" data-session-cleanup-search="true" value="${escapeHtml(sessionCleanupState.searchDraft)}" placeholder="搜索会话、内容、文件或会话 ID" aria-label="搜索会话"><button type="button" class="codex-usage-hud-session-search-submit" data-action="session-cleanup-search-submit" aria-label="开始搜索">${cleanupIconSvg("search")}<span>${searchButtonLabel}</span></button></div><div class="codex-usage-hud-session-index-workdir">${indexToggle}${workdirControl}</div><div class="codex-usage-hud-session-date-filter" data-open="${sessionCleanupState.datePickerOpen}"><button type="button" class="codex-usage-hud-session-date-trigger" data-action="session-cleanup-date-toggle" aria-expanded="${sessionCleanupState.datePickerOpen ? "true" : "false"}" aria-haspopup="dialog">${cleanupIconSvg("calendar")}<span>最后活动：${escapeHtml(sessionCleanupDateRangeLabel())}</span>${cleanupIconSvg("chevron")}</button>${datePopover}</div></div>${indexPanel}<div class="codex-usage-hud-session-filter-controls">${controls}</div>${sessionCleanupFilterSummary(data, rows)}</div>${selectionHtml}<div class="codex-usage-hud-session-table"><div class="codex-usage-hud-session-head"><span aria-hidden="true"></span><span>会话</span><span aria-hidden="true"></span><span>最后活动</span><span>状态</span><span>占用</span></div>${rowHtml || emptyState}</div>${pagination}${resultHtml}</section>`;
+        const filterCount = [
+          sessionCleanupState.archive !== "all" && (sessionCleanupState.archive !== "archived" || !!sessionCleanupState.workdirId),
+          sessionCleanupState.availability !== "all",
+          sessionCleanupState.clientKind !== "all",
+          sessionCleanupState.modelProvider !== "all",
+          !!(sessionCleanupState.dateStart || sessionCleanupState.dateEnd),
+        ].filter(Boolean).length;
+        const sortOptions = [["recent", "最近活动"], ["oldest", "最早活动"], ["largest", "占用最大"]];
+        const sort = sessionCleanupFilterOptionHtml(sortOptions, sessionCleanupState.sort);
+        const filtersOpen = Boolean(sessionCleanupState.filtersOpen);
+        const filterPanel = filtersOpen ? `<div class="codex-usage-hud-session-filter-popover" id="${rootId}-session-filters" role="region" aria-label="筛选会话">
+          <div class="codex-usage-hud-session-popover-heading"><strong>筛选会话</strong><button type="button" data-action="session-cleanup-filters-toggle" aria-label="收起筛选">${cleanupIconSvg("close")}</button></div>
+          <div class="codex-usage-hud-session-filter-controls">${controls}</div>
+          <div class="codex-usage-hud-session-date-filter" data-open="${Boolean(sessionCleanupState.datePickerOpen)}">
+            <button type="button" class="codex-usage-hud-session-date-trigger" data-action="session-cleanup-date-toggle" aria-expanded="${Boolean(sessionCleanupState.datePickerOpen)}">
+              ${cleanupIconSvg("calendar")}<span>最后活动 · ${escapeHtml(sessionCleanupDateRangeLabel())}</span>${cleanupIconSvg("chevron")}
+            </button>${datePopover}
+          </div>
+        </div>` : "";
+        return `<section class="codex-usage-hud-session-cleanup codex-usage-hud-session-browser" aria-label="会话管理">
+          <header class="codex-usage-hud-session-tools">
+            <div class="codex-usage-hud-session-heading"><h2>会话管理</h2>${sessionCleanupFilterSummary(data, rows)}</div>
+            <div class="codex-usage-hud-session-tools-primary">
+              <div class="codex-usage-hud-session-search">${cleanupIconSvg("search")}
+                <input type="search" data-session-cleanup-search="true" value="${escapeHtml(sessionCleanupState.searchDraft)}" placeholder="搜索会话、内容、文件或会话 ID" aria-label="搜索会话">
+                <button type="button" class="codex-usage-hud-session-search-submit" data-action="session-cleanup-search-submit" aria-label="开始搜索">${searchButtonLabel}</button>
+              </div>
+              <button type="button" class="codex-usage-hud-session-tool" data-action="session-cleanup-filters-toggle" aria-expanded="${filtersOpen}" ${filtersOpen ? `aria-controls="${rootId}-session-filters"` : ""}>
+                ${cleanupIconSvg("filter")}筛选${filterCount ? `<span>${filterCount}</span>` : ""}
+              </button>
+              <select data-session-cleanup-filter="sort" aria-label="排序">${sort}</select>
+              <button type="button" class="codex-usage-hud-session-tool" data-action="session-cleanup-selection-mode" aria-pressed="${selecting}" ${busy ? "disabled" : ""}>
+                ${cleanupIconSvg("check")}${selecting ? "完成" : "选择"}
+              </button>
+            </div>
+            ${filterPanel}
+          </header>
+          ${unavailable}
+          <div class="codex-usage-hud-session-board" data-selecting="${selecting}" data-detail-open="${Boolean(inspectedId && sessionCleanupState.detailOpen)}">
+            ${sessionCleanupSidebarHtml(data, indexToggle)}
+            <div class="codex-usage-hud-session-list">
+              <div class="codex-usage-hud-session-table">
+                ${rowHtml ? `<div class="codex-usage-hud-session-head">${selecting ? '<span aria-hidden="true"></span>' : ""}<span>会话</span><span>占用</span><span aria-hidden="true"></span></div>${rowHtml}` : emptyState}
+              </div>
+              ${pagination}
+            </div>
+            ${sessionCleanupInspectorHtml(inspected, inventoryRevision)}
+          </div>
+          ${selectionHtml}${resultHtml}${indexPanel}
+        </section>`;
       }
 
       function captureStorageUiState() {
@@ -6906,6 +7031,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (cleanupContent) cleanupContentScrollTop = cleanupContent.scrollTop;
         const sessionTable = modal?.querySelector?.(".codex-usage-hud-session-table");
         if (sessionTable) sessionTableScrollTop = sessionTable.scrollTop;
+        const sidebar = modal?.querySelector?.(".codex-usage-hud-session-scopes");
+        if (sidebar) sessionCleanupState.sidebarScrollTop = sidebar.scrollTop;
+        const inspector = modal?.querySelector?.("[data-session-cleanup-inspected]");
+        if (inspector) {
+          sessionCleanupState.inspectorScroll = { id: inspector.dataset.sessionCleanupInspected, top: inspector.scrollTop };
+        }
       }
 
       function restoreStorageUiState() {
@@ -6916,6 +7047,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (cleanupContent) cleanupContent.scrollTop = cleanupContentScrollTop;
         const sessionTable = modal?.querySelector?.(".codex-usage-hud-session-table");
         if (sessionTable) sessionTable.scrollTop = sessionTableScrollTop;
+        const sidebar = modal?.querySelector?.(".codex-usage-hud-session-scopes");
+        if (sidebar) sidebar.scrollTop = sessionCleanupState.sidebarScrollTop || 0;
+        const inspector = modal?.querySelector?.("[data-session-cleanup-inspected]");
+        const inspectorScroll = sessionCleanupState.inspectorScroll;
+        if (inspector && inspectorScroll?.id === inspector.dataset.sessionCleanupInspected) {
+          inspector.scrollTop = inspectorScroll.top;
+        }
         const selectAll = modal?.querySelector?.('[data-session-cleanup-select-all="true"]');
         if (selectAll) selectAll.indeterminate = selectAll.dataset.indeterminate === "true";
       }
@@ -6928,6 +7066,19 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           "data-cleanup-group-id",
           "data-item-id",
           "data-session-cleanup-id",
+          "data-session-cleanup-detail-id",
+          "data-session-cleanup-filter",
+          "data-session-cleanup-scope",
+          "data-session-cleanup-workdir",
+          "data-session-cleanup-workdir-id",
+          "data-session-cleanup-jump-id",
+          "data-session-cleanup-date-start",
+          "data-session-cleanup-date-end",
+          "data-session-cleanup-date-preset",
+          "data-session-cleanup-page-direction",
+          "data-session-index-start",
+          "data-session-index-extend",
+          "data-copy-text",
           "data-setting-key",
           "data-cleanup-backup-directory",
           "data-cleanup-consent",
@@ -6997,16 +7148,26 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return true;
       }
 
-      function refreshStoragePanelIfVisible() {
+      function refreshStoragePanelIfVisible({ resetListScroll = false, focusSelector = "" } = {}) {
         const modal = document.getElementById(settingsModalId);
         if (!modal || modal.hidden || settingsActiveTab !== "storage") return false;
         const body = modal.querySelector(".codex-usage-hud-settings-body");
         if (!body) return false;
+        if (sessionCleanupState.composingSearch && body.contains(sessionCleanupState.composingSearch)) {
+          sessionCleanupState.refreshAfterComposition = true;
+          sessionCleanupState.resetListScroll ||= resetListScroll;
+          return false;
+        }
+        sessionCleanupState.refreshAfterComposition = false;
         const focus = captureStorageFocus(body);
         captureStorageUiState();
+        if (resetListScroll || sessionCleanupState.resetListScroll) sessionTableScrollTop = 0;
+        sessionCleanupState.resetListScroll = false;
         body.innerHTML = storagePanelHtml();
         restoreStorageUiState();
         restoreStorageFocus(body, focus);
+        const focusTarget = focusSelector ? body.querySelector(focusSelector) : null;
+        if (focusTarget?.getClientRects().length && !focusTarget.disabled) focusTarget.focus({ preventScroll: true });
         // Keep the index "已用时" readout ticking while the job runs; the
         // function stops its own timer once the job leaves the running state.
         ensureSessionIndexElapsedTicker();
@@ -7064,6 +7225,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         // controls and starts elapsed-time tracking.
         sessionCleanupState.pendingRequestId = requestId;
         sessionCleanupState.scanStartedAt = Date.now();
+        if (!transferOpen) sessionCleanupState.selectionMode = false;
         clearSessionCleanupSelection();
         sessionCleanupState.previewScope = null;
         sessionCleanupState.previewTokenShown = "";
@@ -7386,6 +7548,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && previousRevision !== String(data?.revision || "")
         ) {
           sessionCleanupState.page = 0;
+          sessionCleanupState.detailOpen = false;
+          sessionCleanupState.resetListScroll = true;
         }
         if (previousRevision && previousRevision !== String(data?.revision || "")) {
           clearSessionCleanupSelection();
@@ -7500,6 +7664,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             String(operation?.action || "").toLowerCase(),
           );
         if (completedExecute && loadingRequestId && responseRequestId === loadingRequestId) {
+          if (state === "completed") sessionCleanupState.selectionMode = false;
           sessionCleanupState.previewTokenShown = "";
           closeSettingsConfirm();
         }
@@ -7552,6 +7717,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       sessionIndexRangeLabel,
       sessionIndexProgressPercent,
       sessionIndexToggleHtml,
+      sessionIndexPanelVisible,
       sessionIndexScanMergeHtml,
       sessionIndexExtendOptions,
       sessionIndexBuildOptions,
@@ -7623,6 +7789,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     sessionIndexRangeLabel,
     sessionIndexProgressPercent,
     sessionIndexToggleHtml,
+    sessionIndexPanelVisible,
     sessionIndexScanMergeHtml,
     sessionIndexExtendOptions,
     sessionIndexBuildOptions,
@@ -13482,7 +13649,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (!root || !modal) return;
         if (modal.hidden) settingsModelListExpanded = false;
         const activeTab = ["storage", "backgroundUsage", "support", "about"].includes(tab) ? tab : "settings";
+        if (activeTab === "storage" && settingsActiveTab === "storage" && !modal.hidden
+          && sessionCleanupState.composingSearch && modal.contains(sessionCleanupState.composingSearch)) {
+          sessionCleanupState.refreshAfterComposition = true;
+          if (status) setSettingsStatus(status);
+          return;
+        }
         if (settingsActiveTab === "storage" && activeTab !== "storage") {
+          sessionCleanupState.composingSearch = null;
+          sessionCleanupState.refreshAfterComposition = false;
           detachSessionIndexUi();
         }
         const preserveSecondaryLayers = !modal.hidden
@@ -17244,6 +17419,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           clearBackgroundUsageRequestTimeout("detail");
         }
         modal.hidden = true;
+        sessionCleanupState.composingSearch = null;
+        sessionCleanupState.refreshAfterComposition = false;
         writeSettingsUiState(false, settingsActiveTab);
         // Rebuilt on the next open. Release large hidden tables/forms now,
         // after their draft and scroll state have been captured above.
@@ -22337,7 +22514,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             flex-direction: column;
             gap: 10px;
           }
-          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+          #${rootId} .codex-usage-hud-settings-dialog:is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) {
             --usage-blue: #80baff;
             --usage-secondary: color-mix(in srgb, var(--codex-usage-hud-text) 67%, var(--codex-usage-hud-surface));
             --usage-surface: color-mix(in srgb, var(--codex-usage-hud-header-surface) 59%, var(--codex-usage-hud-surface));
@@ -22345,28 +22522,30 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             --usage-control: color-mix(in srgb, var(--codex-usage-hud-text) 8%, transparent);
             --usage-selected: color-mix(in srgb, var(--usage-blue) 18%, transparent);
             box-sizing: border-box;
-            width: min(752px, calc(100vw - 48px));
-            height: min(480px, calc(100dvh - 48px));
             border-radius: 18px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
           }
-          #${rootId}[data-theme-variant="light"] .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="backgroundUsage"] {
+            width: min(752px, calc(100vw - 48px));
+            height: min(480px, calc(100dvh - 48px));
+          }
+          #${rootId}[data-theme-variant="light"] .codex-usage-hud-settings-dialog:is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) {
             --usage-blue: #005fc3;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > :is(.codex-usage-hud-settings-head, .codex-usage-hud-settings-actions) {
             padding-block: 5px;
             background: var(--usage-surface);
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-head {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-head {
             padding-inline: 16px 12px;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) .codex-usage-hud-settings-close {
             border-radius: 50%;
             background: var(--usage-control);
             color: var(--usage-secondary);
             font-weight: 500;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] .codex-usage-hud-settings-close:hover { background: var(--usage-selected); }
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) .codex-usage-hud-settings-close:hover { background: var(--usage-selected); }
           #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-action {
             border-radius: 8px;
             padding-inline: 12px;
@@ -22379,17 +22558,17 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-actions .codex-usage-hud-settings-status {
             color: var(--usage-secondary);
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs {
             padding-block: 4px;
             border-color: var(--usage-line);
             overflow-x: auto;
             scrollbar-width: none;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs button {
             flex: none;
             white-space: nowrap;
           }
-          #${rootId} [data-active-tab="backgroundUsage"] > .codex-usage-hud-settings-tabs button[data-active="true"] {
+          #${rootId} :is([data-active-tab="backgroundUsage"], [data-active-tab="storage"]) > .codex-usage-hud-settings-tabs button[data-active="true"] {
             background: var(--usage-selected);
             border-radius: 7px;
             color: var(--usage-blue);
@@ -24522,10 +24701,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-settings-status[data-kind="warning"] {
             color: var(--codex-usage-hud-warning, #ffb86b);
           }
+          #${rootId} .codex-usage-hud-settings-modal:has(> [data-active-tab="storage"]) { padding: 12px; }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] {
-            width: min(980px, calc(100vw - 48px));
-            height: min(572px, calc(100vh - 48px));
-            max-height: min(572px, calc(100vh - 48px));
+            width: min(840px, calc(100vw - 24px));
+            height: min(530px, calc(100dvh - 24px));
+            max-height: min(530px, calc(100dvh - 24px));
             overflow: hidden;
           }
           #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-body {
@@ -24536,7 +24716,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             display: flex;
             flex-direction: column;
           }
-          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-actions {
+          #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] .codex-usage-hud-settings-actions:not(:has([data-settings-status][data-kind="error"], [data-settings-status][data-kind="warning"])),
+          #${rootId} [data-active-tab="storage"] .codex-usage-hud-settings-actions > div:last-child {
             display: none;
           }
           #${rootId} .codex-usage-hud-cleanup-workspace {
@@ -24605,49 +24786,50 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             scrollbar-width: thin;
           }
           #${rootId} .codex-usage-hud-cleanup-footer {
-            min-height: 50px;
+            min-height: 37px;
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            padding: 8px 13px;
-            border-top: 1px solid var(--codex-usage-hud-divider, #393b40);
-            background: #2c2d30;
+            gap: 4px 8px;
+            padding: 5px 12px;
+            border-top: 1px solid var(--usage-line);
+            background: var(--usage-surface);
           }
           #${rootId} .codex-usage-hud-cleanup-footer-meta {
             min-width: 0;
-            color: var(--codex-usage-hud-muted, #9da1a8);
+            color: var(--usage-secondary);
             font-size: 11px;
             overflow-wrap: anywhere;
           }
-          #${rootId} .codex-usage-hud-cleanup-footer-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex: 0 0 auto;
-          }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action {
+          #${rootId} .codex-usage-hud-cleanup-footer-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; }
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 8px;
-            border: 1px solid #4a4d53;
-            background: #2b2d31;
-            color: var(--codex-usage-hud-text, #f1f3f5);
-            font-size: 12px;
-            font-weight: 600;
+            gap: 5px;
+            min-height: 27px;
+            padding: 3px 8px;
+            border-radius: 7px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action[data-primary="true"],
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action:hover:not(:disabled),
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action[data-primary="true"] {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-cleanup-footer .codex-usage-hud-settings-action[data-danger="true"],
+          #${rootId} .codex-usage-hud-settings-confirm-card[data-tone="danger"] .codex-usage-hud-settings-action[data-danger="true"] {
+            background: #b92f3b;
+            color: #fff;
+          }
           #${rootId} .codex-usage-hud-settings-confirm-card .codex-usage-hud-settings-action[data-primary="true"] {
             background: #3b8eea;
             border-color: #3b8eea;
-            color: #ffffff;
-          }
-          #${rootId} .codex-usage-hud-cleanup-workspace .codex-usage-hud-settings-action[data-danger="true"],
-          #${rootId} .codex-usage-hud-settings-confirm-card[data-tone="danger"] .codex-usage-hud-settings-action[data-danger="true"] {
-            background: #c43e45;
-            border-color: #d84a51;
-            color: #ffffff;
+            color: #fff;
           }
           #${rootId} .codex-usage-hud-cleanup-icon {
             width: 16px;
@@ -24856,52 +25038,47 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-cleanup-empty-state):not(:has(> .codex-usage-hud-cleanup-scan-strip)) {
             grid-template-rows: minmax(0, 1fr);
           }
-          #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-session-selection) {
+          #${rootId} .codex-usage-hud-session-browser {
+            position: relative;
             display: flex;
             flex-direction: column;
           }
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-tools,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-selection,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-pagination,
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-capability {
-            flex: 0 0 auto;
-          }
-          #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-table {
-            flex: 1 1 auto;
-          }
           #${rootId} .codex-usage-hud-session-index-drawer {
-            min-width: 0;
-            display: grid;
-            grid-template-rows: 0fr;
-            opacity: 0;
+            position: absolute;
+            z-index: 3;
+            bottom: 44px;
+            left: 16px;
+            width: min(550px, calc(100% - 32px));
             visibility: hidden;
-            transition: grid-template-rows .22s cubic-bezier(.32, .72, .3, 1), opacity .18s ease, visibility 0s linear .22s;
+            opacity: 0;
+            transform: translateY(4px);
+            transition: opacity .15s ease, transform .15s ease, visibility 0s linear .15s;
           }
           #${rootId} .codex-usage-hud-session-index-drawer[data-open="true"] {
-            grid-template-rows: 1fr;
             opacity: 1;
             visibility: visible;
-            transition: grid-template-rows .22s cubic-bezier(.32, .72, .3, 1), opacity .18s ease, visibility 0s linear 0s;
+            transform: none;
+            transition-delay: 0s;
           }
-          #${rootId} .codex-usage-hud-session-index-drawer-inner {
-            min-width: 0;
-            min-height: 0;
-            overflow: hidden;
+          #${rootId} .codex-usage-hud-session-index-popover {
+            max-height: min(360px, calc(100dvh - 155px));
+            box-sizing: border-box;
+            overflow: auto;
           }
           #${rootId} .codex-usage-hud-session-index-coverage {
             min-width: 0;
             display: grid;
             gap: 10px;
             padding: 11px 12px 12px;
-            border: 1px solid #2b3644;
+            border: 1px solid var(--usage-line);
             border-radius: 6px;
-            background: linear-gradient(180deg, #19212b 0%, #141a22 100%);
+            background: var(--usage-surface);
             color: var(--codex-usage-hud-muted, #9da1a8);
             font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-index-coverage[data-variant="hint"] {
             gap: 8px;
-            border-color: #3d4d63;
+            border-color: var(--usage-line);
             background: rgba(94, 167, 255, .06);
           }
           #${rootId} .codex-usage-hud-session-index-notice {
@@ -24913,7 +25090,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             border: 1px solid rgba(255, 184, 107, .28);
             border-radius: 4px;
             background: rgba(255, 184, 107, .08);
-            color: #ffd9a8;
+            color: var(--codex-usage-hud-warning);
             font-size: 10px;
           }
           #${rootId} .codex-usage-hud-session-index-notice .codex-usage-hud-cleanup-icon {
@@ -24950,17 +25127,17 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-session-index-badge[data-state="empty"] {
             border-color: #3a4250;
             background: rgba(124, 133, 146, .12);
-            color: #7c8592;
+            color: var(--usage-secondary);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="off"] {
             border-color: #434b58;
             background: rgba(169, 180, 194, .10);
-            color: #a9b4c2;
+            color: var(--usage-secondary);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="active"] {
             border-color: rgba(94, 167, 255, .42);
             background: rgba(94, 167, 255, .14);
-            color: #9ccbff;
+            color: var(--usage-blue);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="paused"] {
             border-color: rgba(255, 184, 107, .42);
@@ -24970,12 +25147,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-session-index-badge[data-state="ready"] {
             border-color: rgba(125, 227, 160, .38);
             background: rgba(125, 227, 160, .12);
-            color: #7de3a0;
+            color: var(--codex-usage-hud-success);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="error"] {
             border-color: rgba(255, 107, 107, .42);
             background: rgba(255, 107, 107, .12);
-            color: #ffb3a8;
+            color: var(--codex-usage-hud-error);
           }
           #${rootId} .codex-usage-hud-session-index-badge[data-state="active"] .codex-usage-hud-session-index-badge-dot {
             animation: codex-usage-hud-session-index-pulse 1.2s ease-in-out infinite;
@@ -24987,7 +25164,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-session-index-text {
             min-width: 0;
             margin: 0;
-            color: #b9cbe0;
+            color: var(--usage-secondary);
             font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-index-metrics {
@@ -25002,13 +25179,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             text-align: right;
           }
           #${rootId} .codex-usage-hud-session-index-metric dt {
-            color: #7c8592;
+            color: var(--usage-secondary);
             font-size: 9px;
             letter-spacing: .04em;
           }
           #${rootId} .codex-usage-hud-session-index-metric dd {
             margin: 0;
-            color: #dce6f2;
+            color: var(--codex-usage-hud-text);
             font-size: 12px;
             font-weight: 700;
             font-variant-numeric: tabular-nums;
@@ -25036,7 +25213,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             height: 6px;
             border-radius: 999px;
             overflow: hidden;
-            background: rgba(255, 255, 255, .08);
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-session-index-fill {
             height: 100%;
@@ -25081,7 +25258,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             justify-content: space-between;
             gap: 12px;
             padding-top: 10px;
-            border-top: 1px solid rgba(255, 255, 255, .07);
+            border-top: 1px solid var(--usage-line);
           }
           #${rootId} .codex-usage-hud-session-index-actions-primary {
             min-width: 0;
@@ -25099,7 +25276,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            color: #9ccbff;
+            color: var(--usage-blue);
             font-size: 10px;
             white-space: nowrap;
           }
@@ -25107,9 +25284,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             max-width: 148px;
             min-height: 25px;
             box-sizing: border-box;
-            border: 1px solid #44464c;
+            border: 1px solid var(--usage-line);
             border-radius: 5px;
-            background: #17191c;
+            background: var(--usage-control);
             color: var(--codex-usage-hud-muted, #9da1a8);
             font: inherit;
             font-size: 10px;
@@ -25135,7 +25312,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             align-items: center;
             gap: 5px;
             min-height: 24px;
-            color: #b9cbe0;
+            color: var(--usage-secondary);
             font-size: 10px;
             white-space: nowrap;
             cursor: pointer;
@@ -25184,7 +25361,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             outline-offset: 2px;
           }
           #${rootId} .codex-usage-hud-session-index-switch strong {
-            color: #7de3a0;
+            color: var(--codex-usage-hud-success);
             font-weight: 600;
           }
           #${rootId} .codex-usage-hud-session-index-switch input:not(:checked) ~ strong {
@@ -25196,311 +25373,312 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             border: 1px solid rgba(255, 107, 107, .28);
             border-radius: 5px;
             background: rgba(255, 107, 107, .08);
-            color: #ffb3a8;
+            color: var(--codex-usage-hud-error);
             font-size: 10px;
           }
           #${rootId} .codex-usage-hud-session-index-clear:hover:not(:disabled) {
             border-color: rgba(255, 107, 107, .42);
             background: rgba(255, 107, 107, .18);
-            color: #ffd2cb;
+            color: var(--codex-usage-hud-error);
           }
           #${rootId} .codex-usage-hud-session-tools {
             min-width: 0;
-            display: grid;
-            gap: 8px;
-            padding: 10px 13px;
-            border-bottom: 1px solid var(--codex-usage-hud-divider, #393b40);
+            padding: 12px 16px 10px;
             position: relative;
-            z-index: 3;
-            overflow: visible;
+            z-index: 2;
+          }
+          #${rootId} .codex-usage-hud-session-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 1px 10px;
+            margin-bottom: 8px;
+          }
+          #${rootId} .codex-usage-hud-session-heading h2 {
+            margin: 0;
+            font-size: 24px;
+            line-height: 1.2;
+            letter-spacing: -.04em;
           }
           #${rootId} .codex-usage-hud-session-tools-primary {
-            min-width: 0;
             display: grid;
-            grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.5fr);
+            grid-template-columns: minmax(0, 1fr) auto auto auto;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
           }
-          #${rootId} .codex-usage-hud-session-index-workdir {
-            grid-column: 2;
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+          #${rootId} .codex-usage-hud-session-browser :is(button, select, input):focus-visible {
+            outline: 2px solid var(--usage-blue);
+            outline-offset: -2px;
           }
+          #${rootId} .codex-usage-hud-session-search input[type="search"]:focus-visible { outline: none; }
           #${rootId} .codex-usage-hud-session-search {
-            grid-column: 1;
             min-width: 0;
-            min-height: 32px;
+            min-height: 33px;
             display: flex;
             align-items: center;
-            gap: 8px;
-            padding: 0 10px;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            background: #111214;
+            gap: 6px;
+            padding: 0 4px 0 9px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
           }
-          #${rootId} .codex-usage-hud-session-search-meta {
-            flex: 0 0 auto;
-            color: var(--codex-usage-hud-muted, #8492a6);
-            font-size: 9px;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-search-meta[data-kind="warning"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} .codex-usage-hud-session-workdir-filter {
-            flex: 1 1 auto;
-            min-width: 0;
-          }
+          #${rootId} .codex-usage-hud-session-search:focus-within { border-color: var(--usage-blue); }
           #${rootId} .codex-usage-hud-session-search input[type="search"] {
+            flex: 1 1 0;
             min-width: 0;
-            width: 100%;
+            padding: 0;
             border: 0;
             outline: 0;
             background: transparent;
-            color: var(--codex-usage-hud-text, #e8eef7);
+            color: var(--codex-usage-hud-text);
             font: inherit;
-            font-size: 11px;
-            padding: 0;
           }
+          #${rootId} .codex-usage-hud-session-browser :is(.codex-usage-hud-session-tool, select, .codex-usage-hud-session-date-trigger),
           #${rootId} .codex-usage-hud-session-search-submit {
-            flex: 0 0 auto;
-            min-height: 26px;
+            min-width: 0;
+            min-height: 33px;
+            padding: 0 8px;
+            border: 1px solid var(--usage-line);
+            border-radius: 8px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-browser select {
+            max-width: 100%;
+            text-overflow: ellipsis;
+          }
+          #${rootId} .codex-usage-hud-session-browser select option { background: var(--codex-usage-hud-surface); }
+          #${rootId} .codex-usage-hud-session-tool {
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            border: 1px solid #44464c;
-            border-radius: 4px;
-            padding: 0 8px;
-            background: #1b1e23;
-            color: var(--codex-usage-hud-muted, #b7c0cc);
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-search-submit:hover { background: #252a31; color: #eef4fb; }
+          #${rootId} .codex-usage-hud-session-tool > span { color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-browser :is(.codex-usage-hud-session-tool, .codex-usage-hud-session-date-trigger):is(:hover:not(:disabled), [aria-pressed="true"], [aria-expanded="true"]) {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-tool:disabled { opacity: .5; cursor: default; }
+          #${rootId} .codex-usage-hud-session-search-submit {
+            flex: 0 0 auto;
+            min-height: 25px;
+            border-color: transparent;
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-search-submit:hover { background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-filter-summary {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            color: var(--usage-secondary);
+            font-size: 11px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-summary-clear {
+            border: 0;
+            padding: 2px 4px;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--usage-blue);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-filter-summary-clear:hover { background: var(--usage-selected); }
+          #${rootId} :is(.codex-usage-hud-session-filter-popover, .codex-usage-hud-session-index-popover) {
+            border: 1px solid var(--usage-line);
+            border-radius: 11px;
+            background: var(--codex-usage-hud-surface);
+            box-shadow: 0 11px 30px rgba(0, 0, 0, .22);
+            padding: 10px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-popover {
+            position: absolute;
+            top: calc(100% - 4px);
+            right: 16px;
+            width: min(350px, calc(100% - 32px));
+            box-sizing: border-box;
+            max-height: min(300px, calc(100dvh - 260px));
+            overflow: auto;
+          }
+          #${rootId} .codex-usage-hud-session-popover-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 5px;
+          }
+          #${rootId} .codex-usage-hud-session-popover-heading button {
+            display: grid;
+            place-items: center;
+            width: 25px;
+            height: 25px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-filter-controls {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 7px;
+          }
+          #${rootId} .codex-usage-hud-session-filter-control label {
+            min-width: 0;
+            display: grid;
+            gap: 2px;
+            font-size: 11px;
+            color: var(--usage-secondary);
+          }
+          #${rootId} .codex-usage-hud-session-filter-control select { width: 100%; min-height: 29px; }
+          #${rootId} .codex-usage-hud-session-date-filter { margin-top: 8px; }
+          #${rootId} .codex-usage-hud-session-date-trigger {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            text-align: left;
+          }
+          #${rootId} .codex-usage-hud-session-date-trigger span {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+          #${rootId} .codex-usage-hud-session-date-trigger svg:last-child { margin-left: auto; transform: rotate(90deg); }
+          #${rootId} .codex-usage-hud-session-date-popover { display: grid; gap: 6px; padding-top: 6px; }
+          #${rootId} .codex-usage-hud-session-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+          #${rootId} .codex-usage-hud-session-date-fields label { min-width: 0; display: grid; gap: 2px; color: var(--usage-secondary); font-size: 11px; }
+          #${rootId} .codex-usage-hud-session-date-fields input {
+            box-sizing: border-box;
+            width: 100%;
+            min-width: 0;
+            min-height: 28px;
+            border: 1px solid var(--usage-line);
+            border-radius: 6px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            padding: 3px 4px;
+            font: inherit;
+          }
+          #${rootId} .codex-usage-hud-session-date-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+          #${rootId} .codex-usage-hud-session-date-presets button {
+            min-height: 25px;
+            padding: 2px 3px;
+            border: 0;
+            border-radius: 6px;
+            background: var(--usage-control);
+            color: var(--usage-blue);
+            font: inherit;
+            font-size: 11px;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-date-actions { display: flex; justify-content: flex-end; gap: 5px; }
+          #${rootId} .codex-usage-hud-session-date-error { color: var(--codex-usage-hud-warning); }
+          #${rootId} .codex-usage-hud-session-date-error:empty { display: none; }
+          #${rootId} .codex-usage-hud-session-board {
+            display: grid;
+            grid-template-columns: 156px minmax(0, 1fr) 210px;
+            min-height: 110px;
+            flex: 1 1 0;
+            overflow: hidden;
+            margin: 0 16px 10px;
+            border: 1px solid var(--usage-line);
+            border-radius: 13px;
+          }
+          #${rootId} .codex-usage-hud-session-sidebar {
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 5px;
+            min-width: 0;
+            min-height: 0;
+            padding: 7px;
+            border-right: 1px solid var(--usage-line);
+            background: var(--usage-surface);
+          }
+          #${rootId} .codex-usage-hud-session-scopes { overflow: auto; scrollbar-width: thin; }
+          #${rootId} :is(.codex-usage-hud-session-scopes, .codex-usage-hud-session-inspector) h3 {
+            margin: 3px 0 5px;
+            color: var(--usage-secondary);
+            font-size: 11px;
+            font-weight: 650;
+          }
+          #${rootId} .codex-usage-hud-session-scopes h3 { padding-inline: 5px; }
+          #${rootId} .codex-usage-hud-session-scopes button + h3 { margin-top: 11px; }
+          #${rootId} .codex-usage-hud-session-scopes button {
+            display: grid;
+            grid-template-columns: 14px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 5px;
+            width: 100%;
+            min-height: 28px;
+            padding: 0 5px;
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-scopes button:is(:hover, [aria-pressed="true"]) {
+            background: var(--usage-selected);
+            color: var(--usage-blue);
+          }
+          #${rootId} .codex-usage-hud-session-scopes button svg { width: 14px; height: 14px; color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-scopes small { color: var(--usage-secondary); font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-session-sidebar-tools { display: grid; gap: 5px; min-width: 0; }
+          #${rootId} .codex-usage-hud-session-sidebar-tools select { font-size: 11px; min-height: 28px; padding-inline: 5px; }
+          @media (min-width: 501px) {
+            #${rootId} .codex-usage-hud-session-sidebar-tools select[data-featured-only="true"] { display: none; }
+          }
+          #${rootId} .codex-usage-hud-session-list { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
           #${rootId} .codex-usage-hud-session-index-toggle {
             flex: 0 0 auto;
+            width: 100%;
             height: 32px;
             box-sizing: border-box;
             min-height: 32px;
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            border: 1px solid #44464c;
-            border-radius: 4px;
-            padding: 0 8px;
-            background: #1b1e23;
-            color: var(--codex-usage-hud-muted, #b7c0cc);
+            border: 1px solid transparent;
+            border-radius: 7px;
+            padding: 0 5px;
+            background: transparent;
+            color: var(--usage-secondary);
             font: inherit;
-            font-size: 10px;
+            font-size: 11px;
             cursor: pointer;
             white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-index-toggle[aria-expanded="true"] {
-            border-color: #5ea7ff;
-            background: rgba(94, 167, 255, .12);
-            color: #dcecff;
-          }
-          #${rootId} .codex-usage-hud-session-index-toggle:hover { background: #252a31; color: #eef4fb; }
-          #${rootId} .codex-usage-hud-session-index-toggle-label {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-          }
+          #${rootId} .codex-usage-hud-session-index-toggle[aria-expanded="true"],
+          #${rootId} .codex-usage-hud-session-index-toggle:hover { background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-index-toggle-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
           #${rootId} .codex-usage-hud-session-index-toggle-track {
-            width: 34px;
+            width: 24px;
             height: 4px;
-            flex: 0 0 34px;
+            flex: 0 0 24px;
             overflow: hidden;
             border-radius: 999px;
-            background: rgba(255, 255, 255, .12);
+            background: var(--usage-control);
           }
           #${rootId} .codex-usage-hud-session-index-toggle-fill {
             display: block;
             height: 100%;
             border-radius: inherit;
-            background: linear-gradient(90deg, #5ea7ff, #9ccbff);
+            background: var(--usage-blue);
             transition: width .28s ease;
-            position: relative;
-            overflow: hidden;
           }
           #${rootId} .codex-usage-hud-session-index-toggle-fill[data-indeterminate="true"] {
-            width: 38% !important;
             animation: codex-usage-hud-session-index-indet 1.35s ease-in-out infinite;
-          }
-          #${rootId} .codex-usage-hud-session-date-filter {
-            grid-column: 3;
-            position: relative;
-            min-width: 0;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger,
-          #${rootId} .codex-usage-hud-session-filter-control select {
-            min-width: 0;
-            min-height: 32px;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #17191c;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger {
-            width: 100%;
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            padding: 0 9px;
-            text-align: left;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger > span {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-date-trigger .codex-usage-hud-cleanup-icon:last-child {
-            margin-left: auto;
-            transform: rotate(90deg);
-          }
-          #${rootId} .codex-usage-hud-session-date-filter[data-open="true"] .codex-usage-hud-session-date-trigger {
-            border-color: #4c78a9;
-            color: #c7e0ff;
-            background: #192631;
-          }
-          #${rootId} .codex-usage-hud-session-date-popover {
-            position: absolute;
-            top: calc(100% + 7px);
-            right: 0;
-            z-index: 4;
-            width: min(470px, calc(100vw - 44px));
-            display: grid;
-            gap: 10px;
-            padding: 11px;
-            border: 1px solid #46586d;
-            border-radius: 6px;
-            background: #171b20;
-            box-shadow: 0 14px 28px rgba(0, 0, 0, .32);
-          }
-          #${rootId} .codex-usage-hud-session-date-fields {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-            gap: 7px;
-            align-items: end;
-          }
-          #${rootId} .codex-usage-hud-session-date-fields label {
-            min-width: 0;
-            display: grid;
-            gap: 5px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-date-fields input {
-            min-width: 0;
-            height: 31px;
-            box-sizing: border-box;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #111214;
-            color: var(--codex-usage-hud-text, #e8eef7);
-            padding: 3px 6px;
-            font: 10px Consolas, "Cascadia Mono", ui-monospace, monospace;
-          }
-          #${rootId} .codex-usage-hud-session-date-separator {
-            padding-bottom: 8px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-          }
-          #${rootId} .codex-usage-hud-session-date-presets {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 6px;
-          }
-          #${rootId} .codex-usage-hud-session-date-presets button,
-          #${rootId} .codex-usage-hud-session-filter-summary-clear {
-            min-height: 28px;
-            border: 0;
-            border-radius: 5px;
-            background: #272a2e;
-            color: #9ccbff;
-            padding: 4px 8px;
-            font: inherit;
-            font-size: 10px;
-            cursor: pointer;
-          }
-          #${rootId} .codex-usage-hud-session-date-actions {
-            display: flex;
-            justify-content: flex-end;
-            gap: 7px;
-          }
-          #${rootId} .codex-usage-hud-session-date-error {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-controls {
-            min-width: 0;
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 6px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control {
-            min-width: 0;
-            display: grid;
-            gap: 3px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control label {
-            min-width: 0;
-            display: grid;
-            gap: 3px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control label > span {
-            overflow: hidden;
-            color: var(--codex-usage-hud-muted, #8492a6);
-            font-size: 9px;
-            font-weight: 650;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-filter-control select {
-            width: 100%;
-            padding: 4px 7px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary {
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-tags {
-            min-width: 0;
-            display: flex;
-            align-items: center;
-            gap: 5px;
-            overflow: auto hidden;
-            scrollbar-width: none;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-tags::-webkit-scrollbar { display: none; }
-          #${rootId} .codex-usage-hud-session-filter-summary-tag {
-            flex: 0 0 auto;
-            max-width: 220px;
-            overflow: hidden;
-            border: 1px solid #405267;
-            border-radius: 999px;
-            color: #a9d1ff;
-            padding: 3px 7px;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-filter-summary-clear {
-            flex: 0 0 auto;
-            min-height: 23px;
-            padding: 2px 7px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
           }
           #${rootId} .codex-usage-hud-session-selection {
             min-width: 0;
@@ -25509,10 +25687,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             flex-wrap: wrap;
             align-items: center;
             gap: 6px 12px;
-            border-top: 1px solid #3e4248;
-            border-bottom: 1px solid #3e4248;
-            padding: 7px 13px;
-            font-size: 10px;
+            border-top: 1px solid var(--usage-line);
+            padding: 4px 12px;
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-selection > label {
             display: flex;
@@ -25546,7 +25723,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             padding: 2px 0;
             border: 0;
             background: transparent;
-            color: #9ccbff;
+            color: var(--usage-blue);
             font: inherit;
             text-align: left;
             overflow-wrap: anywhere;
@@ -25560,7 +25737,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             cursor: default;
           }
           #${rootId} .codex-usage-hud-session-selection-actions button:focus-visible {
-            outline: 2px solid #9ccbff;
+            outline: 2px solid var(--usage-blue);
             outline-offset: 3px;
           }
           #${rootId} .codex-usage-hud-session-table {
@@ -25580,12 +25757,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             min-width: 0;
             display: flex;
             align-items: center;
-            justify-content: flex-end;
-            gap: 9px;
-            padding: 7px 13px;
-            border-top: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 3px 8px;
+            border-top: 1px solid var(--usage-line);
+            color: var(--usage-secondary);
+            font-size: 11px;
           }
           #${rootId} .codex-usage-hud-session-pagination > span {
             min-width: 0;
@@ -25599,22 +25776,21 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             flex: 0 0 auto;
           }
           #${rootId} .codex-usage-hud-session-pagination button {
-            width: 27px;
-            height: 27px;
+            width: 24px;
+            height: 24px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             padding: 0;
-            border: 1px solid #44464c;
-            border-radius: 5px;
-            background: #17191c;
-            color: #b9c5d3;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--usage-secondary);
             cursor: pointer;
           }
           #${rootId} .codex-usage-hud-session-pagination button:hover:not(:disabled) {
-            border-color: #5a7898;
-            color: #e8eef7;
-            background: #202a34;
+            color: var(--usage-blue);
+            background: var(--usage-selected);
           }
           #${rootId} .codex-usage-hud-session-pagination button:focus-visible {
             outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
@@ -25631,207 +25807,168 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-session-page-prev {
             transform: rotate(180deg);
           }
-          #${rootId} .codex-usage-hud-session-head,
-          #${rootId} .codex-usage-hud-session-row {
+          #${rootId} :is(.codex-usage-hud-session-head, .codex-usage-hud-session-row) {
             display: grid;
-            grid-template-columns: 28px minmax(0, 1.35fr) minmax(0, .9fr) 88px 72px 82px;
-            grid-template-areas: "check title workdir time status size";
-            gap: 9px;
+            grid-template-columns: minmax(0, 1fr) 57px 13px;
             align-items: center;
-            padding: 0 13px;
+            gap: 6px;
+            padding: 0 10px;
             min-width: 0;
+            border-bottom: 1px solid var(--usage-line);
+          }
+          #${rootId} .codex-usage-hud-session-board[data-selecting="true"] :is(.codex-usage-hud-session-head, .codex-usage-hud-session-row) {
+            grid-template-columns: 17px minmax(0, 1fr) 57px 13px;
           }
           #${rootId} .codex-usage-hud-session-head {
-            min-height: 31px;
-            color: #73777f;
-            font-size: 10px;
-            border-bottom: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            background: #1c1d1f;
-            position: sticky;
-            top: 0;
-            z-index: 1;
-          }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(1),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(1) { grid-area: check; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(2),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(2) { grid-area: title; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(3),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(3) { grid-area: workdir; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(4),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(4) { grid-area: time; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(5),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(5) { grid-area: status; }
-          #${rootId} .codex-usage-hud-session-head > :nth-child(6),
-          #${rootId} .codex-usage-hud-session-row > :nth-child(6) { grid-area: size; }
-          #${rootId} .codex-usage-hud-session-head span:last-child,
-          #${rootId} .codex-usage-hud-session-size { text-align: right; }
-          #${rootId} .codex-usage-hud-session-row {
-            min-height: 54px;
-            border-bottom: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-          }
-          #${rootId} .codex-usage-hud-session-row[data-selected="true"] { background: #172331; }
-          #${rootId} .codex-usage-hud-session-row[data-selectable="false"] { opacity: .55; }
-          #${rootId} .codex-usage-hud-session-row input[type="checkbox"] {
-            width: 15px;
-            height: 15px;
-            margin: 0;
-            accent-color: #3b8eea;
-          }
-          #${rootId} .codex-usage-hud-session-select {
-            display: flex;
-            align-items: center;
-          }
-          #${rootId} .codex-usage-hud-session-title {
-            min-width: 0;
-          }
-          #${rootId} .codex-usage-hud-session-title strong,
-          #${rootId} .codex-usage-hud-session-workdir,
-          #${rootId} .codex-usage-hud-session-title > span {
-            display: block;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-title strong {
+            min-height: 26px;
+            color: var(--usage-secondary);
             font-size: 11px;
-            font-weight: 650;
+            background: var(--usage-surface);
           }
-          #${rootId} .codex-usage-hud-session-title span {
-            margin-top: 3px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 9px;
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-secondary="true"] {
-            display: none;
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-kind="warning"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} .codex-usage-hud-session-title span[data-search-hit="true"] {
-            color: #9ccbff;
-            font-size: 9px;
-          }
-          #${rootId} .codex-usage-hud-session-workdir {
-            color: #c4c7cc;
-            font-size: 10px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
+          #${rootId} .codex-usage-hud-session-head span:nth-last-child(2),
+          #${rootId} .codex-usage-hud-session-size { text-align: right; }
+          #${rootId} .codex-usage-hud-session-row { min-height: 42px; cursor: pointer; }
+          #${rootId} .codex-usage-hud-session-row:hover { background: var(--usage-control); }
+          #${rootId} .codex-usage-hud-session-row:is([data-inspected="true"], [data-selected="true"]) { background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-select { display: grid; place-items: center; min-height: 28px; cursor: pointer; }
+          #${rootId} .codex-usage-hud-session-browser input[type="checkbox"] { accent-color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-select input { width: 15px; height: 15px; margin: 0; }
+          #${rootId} .codex-usage-hud-session-title {
+            display: grid;
+            gap: 2px;
             min-width: 0;
-            max-width: 100%;
-            padding: 0;
+            min-height: 41px;
+            align-content: center;
+            padding: 4px 0;
             border: 0;
+            border-radius: 5px;
             background: transparent;
-            color: #c4c7cc;
-            cursor: pointer;
+            color: var(--codex-usage-hud-text);
             font: inherit;
             text-align: left;
+            cursor: pointer;
           }
-          #${rootId} button.codex-usage-hud-session-workdir:hover {
-            color: var(--codex-usage-hud-accent, #f3d27a);
-            text-decoration: underline;
-            text-underline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir:focus-visible {
-            outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
-            outline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir > .codex-usage-hud-cleanup-icon {
-            flex: 0 0 auto;
-            width: 12px;
-            height: 12px;
-          }
-          #${rootId} button.codex-usage-hud-session-workdir > span {
+          #${rootId} :is(.codex-usage-hud-session-scopes button span, .codex-usage-hud-session-title strong, .codex-usage-hud-session-row-meta > span, .codex-usage-hud-session-match) {
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
           }
-          #${rootId} button.codex-usage-hud-session-jump {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            flex: 0 0 auto;
-            width: 24px;
-            height: 24px;
-            margin-left: 6px;
-            padding: 0;
-            border: 1px solid color-mix(in srgb, var(--codex-usage-hud-divider, #273241) 80%, transparent);
-            border-radius: 999px;
-            background: color-mix(in srgb, var(--codex-usage-hud-surface-soft, #2a2f3a) 80%, transparent);
-            color: #b9bcc3;
-            cursor: pointer;
-            font: inherit;
-            transition: color .12s ease, border-color .12s ease, background .12s ease, opacity .12s ease;
-            vertical-align: middle;
-          }
-          #${rootId} button.codex-usage-hud-session-jump:hover {
-            color: var(--codex-usage-hud-accent, #f3d27a);
-            border-color: color-mix(in srgb, var(--codex-usage-hud-accent, #f3d27a) 55%, transparent);
-          }
-          #${rootId} button.codex-usage-hud-session-jump:focus-visible {
-            outline: 1px solid var(--codex-usage-hud-accent, #f3d27a);
-            outline-offset: 2px;
-          }
-          #${rootId} button.codex-usage-hud-session-jump[disabled] {
-            cursor: progress;
-            opacity: .55;
-          }
-          #${rootId} button.codex-usage-hud-session-jump[data-kind="fallback"] {
-            color: var(--codex-usage-hud-warning, #ffb86b);
-          }
-          #${rootId} button.codex-usage-hud-session-jump > .codex-usage-hud-cleanup-icon {
-            width: 12px;
-            height: 12px;
-          }
-          @keyframes codex-usage-hud-session-jump-spin {
-            from { transform: rotate(0deg); }
-            to { transform: rotate(360deg); }
-          }
-          #${rootId} button.codex-usage-hud-session-jump.codex-usage-hud-session-jump-inflight > .codex-usage-hud-cleanup-icon {
-            animation: codex-usage-hud-session-jump-spin 0.9s linear infinite;
-          }
-          #${rootId} .codex-usage-hud-session-cell {
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 10px;
-          }
-          #${rootId} .codex-usage-hud-session-size {
-            text-align: right;
-            color: #c7cad0;
-            font-size: 10px;
-            font-variant-numeric: tabular-nums;
-          }
-          #${rootId} .codex-usage-hud-session-badge {
-            min-height: 22px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            padding: 0 7px;
-            border: 1px solid #4a4d53;
-            border-radius: 999px;
-            color: var(--codex-usage-hud-muted, #9da1a8);
-            font-size: 9px;
-            white-space: nowrap;
-          }
-          #${rootId} .codex-usage-hud-session-status-cell {
+          #${rootId} .codex-usage-hud-session-row-meta { display: flex; align-items: center; gap: 4px; color: var(--usage-secondary); font-size: 11px; }
+          #${rootId} .codex-usage-hud-session-row-meta > span:first-child:not(:last-child) { max-width: 45%; }
+          #${rootId} .codex-usage-hud-session-row-meta svg { width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }
+          #${rootId} .codex-usage-hud-session-size { color: var(--usage-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+          #${rootId} .codex-usage-hud-session-row-chevron { color: var(--usage-secondary); width: 12px; height: 12px; }
+          #${rootId} .codex-usage-hud-session-match { color: var(--usage-blue); font-size: 10px; }
+          #${rootId} .codex-usage-hud-session-inspector {
             min-width: 0;
+            min-height: 0;
+            overflow: auto;
+            scrollbar-width: thin;
+            padding: 9px 11px;
+            border-left: 1px solid var(--usage-line);
+            background: var(--usage-surface);
+          }
+          #${rootId} .codex-usage-hud-session-inspector-title {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+            font-size: 14px;
+            line-height: 1.35;
+          }
+          #${rootId} .codex-usage-hud-session-inspector-badges,
+          #${rootId} .codex-usage-hud-session-inspector-actions { display: flex; gap: 5px; align-items: center; margin-top: 6px; }
+          #${rootId} .codex-usage-hud-session-inspector-actions button,
+          #${rootId} .codex-usage-hud-session-inspector dd button,
+          #${rootId} .codex-usage-hud-session-detail-back {
+            display: inline-flex;
+            justify-content: center;
+            align-items: center;
+            gap: 5px;
+            min-height: 29px;
+            padding: 0 6px;
+            border: 0;
+            border-radius: 7px;
+            background: var(--usage-control);
+            color: var(--codex-usage-hud-text);
+            font: inherit;
+            cursor: pointer;
+          }
+          #${rootId} .codex-usage-hud-session-inspector-actions .codex-usage-hud-session-jump { min-width: 0; flex: 1; background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-inspector-actions button:hover,
+          #${rootId} .codex-usage-hud-session-inspector dd button:hover { background: var(--usage-selected); color: var(--usage-blue); }
+          #${rootId} .codex-usage-hud-session-inspector-actions button:disabled { opacity: .45; cursor: default; }
+          #${rootId} .codex-usage-hud-session-inspector-actions svg,
+          #${rootId} .codex-usage-hud-session-inspector dd svg { width: 13px; height: 13px; }
+          #${rootId} .codex-usage-hud-session-inspector dl { margin: 8px 0 0; border-top: 1px solid var(--usage-line); }
+          #${rootId} .codex-usage-hud-session-inspector dl > div {
             display: flex;
             align-items: center;
-            flex-wrap: wrap;
-            gap: 4px;
+            justify-content: space-between;
+            gap: 5px;
+            min-height: 22px;
+            border-bottom: 1px solid var(--usage-line);
+            font-size: 11px;
           }
-          #${rootId} .codex-usage-hud-session-badge[data-state="current"],
-          #${rootId} .codex-usage-hud-session-badge[data-state="running"] {
-            border-color: #356894;
-            color: #8dc7ff;
-            background: #172431;
+          #${rootId} .codex-usage-hud-session-inspector dt { flex: 0 0 auto; color: var(--usage-secondary); }
+          #${rootId} .codex-usage-hud-session-inspector dd { min-width: 0; margin: 0; text-align: right; }
+          #${rootId} .codex-usage-hud-session-inspector dd,
+          #${rootId} .codex-usage-hud-session-inspector dd > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          #${rootId} .codex-usage-hud-session-inspector dd:has(button) { display: flex; align-items: center; gap: 3px; }
+          #${rootId} .codex-usage-hud-session-inspector dd button { flex: 0 0 auto; min-height: 20px; padding: 0 3px; background: transparent; }
+          #${rootId} .codex-usage-hud-session-inspector dd button[data-copied="true"] { color: var(--codex-usage-hud-success); background: var(--usage-selected); }
+          #${rootId} .codex-usage-hud-session-inspector p { margin: 6px 0 0; color: var(--usage-secondary); font-size: 11px; overflow-wrap: anywhere; }
+          #${rootId} .codex-usage-hud-session-detail-back { display: none; }
+          #${rootId} .codex-usage-hud-session-badge {
+            display: inline-flex;
+            align-items: center;
+            min-height: 16px;
+            padding: 0 4px;
+            border-radius: 5px;
+            background: var(--usage-control);
+            color: var(--usage-secondary);
+            font-size: 10px;
+            white-space: nowrap;
           }
-          #${rootId} .codex-usage-hud-session-badge[data-state="archived"] {
-            border-color: #5b4b2b;
-            color: #e2bd6c;
-            background: #262116;
+          #${rootId} .codex-usage-hud-session-badge:is([data-state="current"], [data-state="running"]) {
+            color: var(--usage-blue);
+            background: var(--usage-selected);
+          }
+          @keyframes codex-usage-hud-session-jump-spin { to { transform: rotate(360deg); } }
+          #${rootId} .codex-usage-hud-session-jump-inflight > svg { animation: codex-usage-hud-session-jump-spin .9s linear infinite; }
+          @media (prefers-reduced-motion: reduce) {
+            #${rootId} .codex-usage-hud-session-index-drawer,
+            #${rootId} .codex-usage-hud-session-index-toggle-fill { transition: none; }
+            #${rootId} .codex-usage-hud-session-jump-inflight > svg { animation: none; }
+          }
+          @media (max-width: 725px) {
+            #${rootId} .codex-usage-hud-session-board { grid-template-columns: 140px minmax(0, 1fr); }
+            #${rootId} .codex-usage-hud-session-inspector { display: none; border-left: 0; }
+            #${rootId} .codex-usage-hud-session-board[data-detail-open="true"] .codex-usage-hud-session-list { display: none; }
+            #${rootId} .codex-usage-hud-session-board[data-detail-open="true"] .codex-usage-hud-session-inspector { display: block; }
+            #${rootId} .codex-usage-hud-session-detail-back { display: inline-flex; margin-bottom: 7px; color: var(--usage-blue); }
+          }
+          @media (max-width: 500px) {
+            #${rootId} .codex-usage-hud-session-tools { padding-inline: 8px; }
+            #${rootId} .codex-usage-hud-session-heading h2 { font-size: 19px; }
+            #${rootId} .codex-usage-hud-session-tools-primary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
+            #${rootId} .codex-usage-hud-session-search { grid-column: 1 / -1; }
+            #${rootId} .codex-usage-hud-session-tool { justify-content: center; }
+            #${rootId} .codex-usage-hud-session-board { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); margin-inline: 8px; }
+            #${rootId} .codex-usage-hud-session-sidebar {
+              gap: 4px;
+              padding: 4px;
+              border-right: 0;
+              border-bottom: 1px solid var(--usage-line);
+            }
+            #${rootId} .codex-usage-hud-session-scopes { display: flex; gap: 3px; scrollbar-width: none; }
+            #${rootId} .codex-usage-hud-session-scopes :is(h3, [data-session-cleanup-scope="workdir"]) { display: none; }
+            #${rootId} .codex-usage-hud-session-scopes button { width: auto; }
+            #${rootId} .codex-usage-hud-session-sidebar-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; }
+            #${rootId} .codex-usage-hud-session-sidebar-tools .codex-usage-hud-session-index-toggle { min-height: 28px; height: 28px; }
+            #${rootId} .codex-usage-hud-session-filter-popover { right: 8px; width: calc(100% - 16px); }
           }
           #${rootId} .codex-usage-hud-session-capability {
             margin: 8px 13px 0;
@@ -25846,6 +25983,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             display: grid;
             gap: 5px;
             padding: 9px 13px;
+            max-height: 90px;
+            overflow: auto;
             border-bottom: 1px solid var(--codex-usage-hud-divider, #273241);
           }
           #${rootId} .codex-usage-hud-session-results > div {
@@ -27977,30 +28116,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-support-qr-grid {
               grid-template-columns: minmax(0, 1fr);
             }
-            #${rootId} .codex-usage-hud-settings-dialog[data-active-tab="storage"] {
-              width: min(980px, calc(100vw - 48px));
-              height: min(572px, calc(100vh - 48px));
-            }
-            #${rootId} .codex-usage-hud-session-tools {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-tools-primary {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-search,
-            #${rootId} .codex-usage-hud-session-index-workdir,
-            #${rootId} .codex-usage-hud-session-date-filter {
-              grid-column: auto;
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-index-workdir {
-              flex-direction: column;
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-index-toggle,
-            #${rootId} .codex-usage-hud-session-workdir-filter {
-              width: 100%;
-            }
             #${rootId} .codex-usage-hud-session-index-head {
               grid-template-columns: auto minmax(0, 1fr);
             }
@@ -28018,23 +28133,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-session-index-actions-secondary {
               margin-left: 0;
               justify-content: space-between;
-            }
-            #${rootId} .codex-usage-hud-session-filters { width: 100%; }
-            #${rootId} .codex-usage-hud-session-head,
-            #${rootId} .codex-usage-hud-session-row {
-              grid-template-columns: 28px minmax(0, 1.2fr) minmax(0, .9fr) 70px 68px;
-              grid-template-areas:
-                "check title title status size"
-                "check workdir time status size";
-            }
-            #${rootId} .codex-usage-hud-session-row {
-              min-height: 54px;
-              padding-top: 8px;
-              padding-bottom: 8px;
-            }
-            #${rootId} .codex-usage-hud-session-head > :nth-child(3),
-            #${rootId} .codex-usage-hud-session-head > :nth-child(4) {
-              display: none;
             }
             #${rootId} .codex-usage-hud-insights-summary {
               grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -28174,31 +28272,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-cleanup-backup {
               grid-template-columns: minmax(0, 1fr);
             }
-            #${rootId} .codex-usage-hud-cleanup-footer {
-              align-items: flex-start;
-              flex-direction: column;
-            }
-            #${rootId} .codex-usage-hud-session-tools {
-              grid-template-columns: minmax(0, 1fr);
-            }
-            #${rootId} .codex-usage-hud-session-tools-primary {
-              grid-template-columns: minmax(0, 1fr);
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-search,
-            #${rootId} .codex-usage-hud-session-index-workdir,
-            #${rootId} .codex-usage-hud-session-date-filter {
-              grid-column: auto;
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-index-workdir {
-              flex-direction: column;
-              align-items: stretch;
-            }
-            #${rootId} .codex-usage-hud-session-index-toggle,
-            #${rootId} .codex-usage-hud-session-workdir-filter {
-              width: 100%;
-            }
             #${rootId} .codex-usage-hud-session-index-head {
               grid-template-columns: auto minmax(0, 1fr);
             }
@@ -28216,51 +28289,6 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             #${rootId} .codex-usage-hud-session-index-actions-secondary {
               margin-left: 0;
               justify-content: space-between;
-            }
-            #${rootId} .codex-usage-hud-session-date-popover {
-              left: 0;
-              right: auto;
-              width: 100%;
-              box-sizing: border-box;
-            }
-            #${rootId} .codex-usage-hud-session-filter-controls {
-              width: 100%;
-              display: grid;
-              grid-template-columns: repeat(2, minmax(0, 1fr));
-            }
-            #${rootId} .codex-usage-hud-session-filter-summary {
-              align-items: flex-start;
-              flex-direction: column;
-            }
-            #${rootId} .codex-usage-hud-session-filter-summary-tags {
-              width: 100%;
-            }
-            #${rootId} .codex-usage-hud-session-cleanup:has(> .codex-usage-hud-session-selection) {
-              height: auto;
-            }
-            #${rootId} .codex-usage-hud-session-cleanup > .codex-usage-hud-session-table {
-              flex: 0 0 auto;
-              max-height: 360px;
-            }
-            #${rootId} .codex-usage-hud-session-head { display: none; }
-            #${rootId} .codex-usage-hud-session-row {
-              grid-template-columns: 28px minmax(0, 1fr) auto;
-              grid-template-areas:
-                "check title size"
-                "check status size";
-              min-height: 58px;
-              padding-top: 8px;
-              padding-bottom: 8px;
-            }
-            #${rootId} .codex-usage-hud-session-row > .codex-usage-hud-session-workdir,
-            #${rootId} .codex-usage-hud-session-cell {
-              display: none;
-            }
-            #${rootId} .codex-usage-hud-session-title span[data-secondary="true"] {
-              display: block;
-            }
-            #${rootId} .codex-usage-hud-session-status-cell {
-              justify-self: start;
             }
             #${rootId} .codex-usage-hud-session-results > div {
               align-items: flex-start;
@@ -33523,25 +33551,53 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     rootScope.listen(document, "change", (event) => {
       syncSessionTransferModeFromEvent(event);
     }, true);
-    const commitSessionCleanupSearch = (sessionSearch) => {
-      if (!sessionSearch || !root.contains(sessionSearch)) return false;
+    const commitSessionCleanupSearch = (sessionSearch, { debounce = false } = {}) => {
+      if (!sessionSearch || !root.contains(sessionSearch) || sessionCleanupState.composingSearch === sessionSearch) return false;
       const search = String(sessionSearch.value || "");
+      sessionCleanupState.searchDraft = search;
       if (
         search === sessionCleanupState.search
-        && !sessionCleanupState.searchRequestId
-        && !sessionCleanupSearchTimer
-        && sessionCleanupState.searchResultQuery === search
+        && ((debounce && sessionCleanupSearchTimer)
+          || (!sessionCleanupSearchTimer && sessionCleanupState.searchResultQuery === search
+            && (debounce || !sessionCleanupState.searchRequestId)))
       ) return false;
       sessionCleanupState.search = search;
-      sessionCleanupState.searchDraft = search;
       sessionCleanupState.indexPanelHidden = false;
       sessionCleanupState.page = 0;
+      sessionCleanupState.detailOpen = false;
+      sessionCleanupState.resetListScroll = true;
       clearSessionCleanupSelection();
       persistSessionCleanupFilters();
       stopSessionCleanupSearchTimer();
-      requestSessionCleanupSearch(search);
+      if (debounce) {
+        sessionCleanupSearchTimer = ctx.lifecycle.timeout(
+          "session_cleanup_search",
+          () => {
+            sessionCleanupSearchTimer = 0;
+            requestSessionCleanupSearch(search);
+          },
+          220,
+        );
+      } else {
+        requestSessionCleanupSearch(search);
+      }
       return true;
     };
+    rootScope.listen(root, "compositionstart", (event) => {
+      const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
+      if (!sessionSearch || !root.contains(sessionSearch)) return;
+      sessionCleanupState.composingSearch = sessionSearch;
+      stopSessionCleanupSearchTimer();
+    });
+    rootScope.listen(root, "compositionend", (event) => {
+      const sessionSearch = sessionCleanupState.composingSearch;
+      if (!sessionSearch || event.target !== sessionSearch) return;
+      sessionCleanupState.composingSearch = null;
+      commitSessionCleanupSearch(sessionSearch, { debounce: true });
+      // A final input event may still follow compositionend. Rebuild on the
+      // next frame so the browser can finish writing to the original input.
+      if (sessionCleanupState.refreshAfterComposition) scheduleStoragePanelRefresh();
+    });
     const commitSessionTransferSearch = (sessionSearch) => {
       if (!sessionSearch || !root.contains(sessionSearch)) return false;
       const search = String(sessionSearch.value || "");
@@ -33555,7 +33611,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     rootScope.listen(root, "keydown", (event) => {
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
       if (sessionSearch && root.contains(sessionSearch)) {
-        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229
+          || sessionCleanupState.composingSearch === sessionSearch) return;
         event.preventDefault();
         commitSessionCleanupSearch(sessionSearch);
         return;
@@ -33601,41 +33658,18 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return;
       }
       const sessionDateStart = event.target?.closest?.('[data-session-cleanup-date-start="true"]');
-      if (sessionDateStart && root.contains(sessionDateStart)) {
-        sessionCleanupState.dateDraftStart = String(sessionDateStart.value || "");
-        return;
-      }
       const sessionDateEnd = event.target?.closest?.('[data-session-cleanup-date-end="true"]');
-      if (sessionDateEnd && root.contains(sessionDateEnd)) {
-        sessionCleanupState.dateDraftEnd = String(sessionDateEnd.value || "");
+      const sessionDateInput = sessionDateStart || sessionDateEnd;
+      if (sessionDateInput && root.contains(sessionDateInput)) {
+        const field = sessionDateStart ? "dateDraftStart" : "dateDraftEnd";
+        sessionCleanupState[field] = String(sessionDateInput.value || "");
+        const error = sessionDateInput.closest(".codex-usage-hud-session-date-popover")?.querySelector(".codex-usage-hud-session-date-error");
+        if (error) error.textContent = sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd);
         return;
       }
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
       if (sessionSearch && root.contains(sessionSearch)) {
-        const search = String(sessionSearch.value || "");
-        sessionCleanupState.searchDraft = search;
-        // IME composition emits input events before the final text is committed.
-        // Keep the input stable while composing; the final input event schedules
-        // an asynchronous indexed query without replacing the DOM node.
-        if (event.isComposing || sessionSearch.isComposing) return;
-        // Keep an unsubmitted draft separate from the active query. Storage
-        // progress updates rebuild the panel; rendering from this draft keeps
-        // the user's text and caret intact while they are still typing.
-        if (search === sessionCleanupState.search) return;
-        sessionCleanupState.search = search;
-        sessionCleanupState.indexPanelHidden = false;
-        sessionCleanupState.page = 0;
-        clearSessionCleanupSelection();
-        persistSessionCleanupFilters();
-        stopSessionCleanupSearchTimer();
-        sessionCleanupSearchTimer = ctx.lifecycle.timeout(
-          "session_cleanup_search",
-          () => {
-            sessionCleanupSearchTimer = 0;
-            requestSessionCleanupSearch(search);
-          },
-          220,
-        );
+        if (!event.isComposing) commitSessionCleanupSearch(sessionSearch, { debounce: true });
         return;
       }
       const sessionTransferSearch = event.target?.closest?.('[data-session-transfer-search="true"]');
@@ -33648,8 +33682,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
     });
     rootScope.listen(root, "focusout", (event) => {
       const sessionSearch = event.target?.closest?.('[data-session-cleanup-search="true"]');
-      // Search commits only on the dedicated button or Enter; leaving the field
-      // must not issue an unexpected query.
+      // Leaving the search field does not submit an additional query.
       if (sessionSearch && root.contains(sessionSearch)) return;
       const settingControl = event.target?.closest?.('[data-setting-key]');
       if (!settingControl || !root.contains(settingControl)) return;
@@ -33670,6 +33703,19 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       event.stopPropagation();
       markSettingsProviderDirty();
     }, true);
+    const applySessionCleanupScope = (changes) => {
+      const previousWorkdir = sessionCleanupState.workdirId;
+      Object.assign(sessionCleanupState, changes);
+      sessionCleanupState.page = 0;
+      sessionCleanupState.detailOpen = false;
+      if (!Object.hasOwn(changes, "sort")) clearSessionCleanupSelection();
+      if (previousWorkdir !== sessionCleanupState.workdirId) {
+        stopSessionCleanupSearchTimer();
+        requestSessionCleanupSearch(sessionCleanupState.search);
+      }
+      persistSessionCleanupFilters();
+      refreshStoragePanelIfVisible({ resetListScroll: true });
+    };
     rootScope.listen(root, "change", (event) => {
       if (event.target?.matches?.("[data-usage-provider-select]")) {
         backgroundUsageDomain.selectBackgroundUsageProvider(event.target.value);
@@ -33759,16 +33805,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       if (sessionFilter && root.contains(sessionFilter)) {
         const key = String(sessionFilter.dataset.sessionCleanupFilter || "");
         if (!new Set(["archive", "availability", "clientKind", "modelProvider", "sort", "workdirId"]).has(key)) return;
-        sessionCleanupState[key] = String(sessionFilter.value || "all");
-        sessionCleanupState.page = 0;
-        if (key !== "sort") clearSessionCleanupSelection();
-        persistSessionCleanupFilters();
-        if (key === "workdirId") {
-          stopSessionCleanupSearchTimer();
-          requestSessionCleanupSearch(sessionCleanupState.search);
-        } else {
-          renderSettingsModal("storage");
-        }
+        applySessionCleanupScope({ [key]: String(sessionFilter.value || (key === "workdirId" ? "" : "all")) });
         return;
       }
 
@@ -33776,7 +33813,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       if (sessionSelectAll && root.contains(sessionSelectAll)) {
         if (sessionSelectAll.disabled) return;
         selectSessionCleanupPage(sessionSelectAll.checked);
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       const sessionItem = event.target?.closest?.('[data-session-cleanup-id]');
@@ -33784,12 +33821,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (sessionItem.disabled) return;
         const id = String(sessionItem.dataset.sessionCleanupId || "");
         setSessionCleanupItemSelected(id, sessionItem.checked);
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
     });
     rootScope.listen(root, "keydown", (event) => {
       if (event.key === "Escape") {
+        if (event.isComposing || event.keyCode === 229 || sessionCleanupState.composingSearch === event.target) return;
         const modal = document.getElementById(settingsModalId);
         if (modal && !modal.hidden) {
           const codexCli = modal.querySelector('[data-codex-cli-dialog="true"]');
@@ -33800,7 +33838,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           if (codexCli) closeCodexCliDialog();
           else if (sessionTransfer) closeSessionTransferDialog();
           else if (confirm) closeSettingsConfirm();
-          else closeSettingsModal();
+          else if (settingsActiveTab === "storage" && modal.querySelector('.codex-usage-hud-session-index-drawer[data-open="true"]')) {
+            modal.querySelector('[data-action="session-index-close"]')?.click();
+          } else if (settingsActiveTab === "storage" && sessionCleanupState.filtersOpen) {
+            modal.querySelector('.codex-usage-hud-session-tool[data-action="session-cleanup-filters-toggle"]')?.click();
+          } else if (settingsActiveTab === "storage" && modal.querySelector('[data-action="session-cleanup-detail-back"]')?.getClientRects().length) {
+            modal.querySelector('[data-action="session-cleanup-detail-back"]')?.click();
+          } else closeSettingsModal();
           return;
         }
       }
@@ -33891,11 +33935,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       if (sessionCleanupRow && root.contains(sessionCleanupRow)) {
         const interactiveTarget = event.target?.closest?.("input, button, select, textarea, a, label");
         if (!interactiveTarget) {
-          const checkbox = sessionCleanupRow.querySelector('[data-session-cleanup-id]');
-          if (checkbox && !checkbox.disabled) {
-            event.preventDefault();
-            checkbox.click();
-          }
+          sessionCleanupRow.querySelector('[data-action="session-cleanup-details"]')?.click();
           return;
         }
       }
@@ -34130,16 +34170,65 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         moveSessionTransferPage(action.dataset.direction === "prev" ? -1 : 1);
         return;
       }
+      if (action.dataset.action === "session-cleanup-details") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.detailId = String(action.dataset.sessionCleanupDetailId || "");
+        sessionCleanupState.detailOpen = true;
+        refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-detail-back"]' });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-detail-back") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.detailOpen = false;
+        refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-details"][aria-current="true"]' });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-scope") {
+        event.preventDefault();
+        event.stopPropagation();
+        applySessionCleanupScope({
+          archive: action.dataset.sessionCleanupScope === "archived" ? "archived" : "all",
+          workdirId: String(action.dataset.sessionCleanupWorkdir || ""),
+        });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-filters-toggle") {
+        event.preventDefault();
+        event.stopPropagation();
+        sessionCleanupState.filtersOpen = !sessionCleanupState.filtersOpen;
+        if (!sessionCleanupState.filtersOpen) sessionCleanupState.datePickerOpen = false;
+        refreshStoragePanelIfVisible({
+          focusSelector: sessionCleanupState.filtersOpen
+            ? '.codex-usage-hud-session-filter-popover select'
+            : '.codex-usage-hud-session-tool[data-action="session-cleanup-filters-toggle"]',
+        });
+        return;
+      }
+      if (action.dataset.action === "session-cleanup-selection-mode") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (action.disabled) return;
+        sessionCleanupState.selectionMode = !(sessionCleanupState.selectionMode || sessionCleanupState.selectedIds.size);
+        if (!sessionCleanupState.selectionMode) clearSessionCleanupSelection();
+        refreshStoragePanelIfVisible({ focusSelector: '.codex-usage-hud-session-tool[data-action="session-cleanup-selection-mode"]' });
+        return;
+      }
       if (action.dataset.action === "session-cleanup-page") {
         event.preventDefault();
         event.stopPropagation();
-        moveSessionCleanupPage(action.dataset.direction === "prev" ? -1 : 1);
+        if (moveSessionCleanupPage(action.dataset.direction === "prev" ? -1 : 1)) {
+          refreshStoragePanelIfVisible({ resetListScroll: true });
+        }
         return;
       }
       if (action.dataset.action === "session-cleanup-select-filtered") {
         event.preventDefault();
         event.stopPropagation();
-        if (!action.disabled && selectAllSessionCleanupRows()) renderSettingsModal("storage");
+        if (!action.disabled && selectAllSessionCleanupRows()) {
+          refreshStoragePanelIfVisible({ focusSelector: '[data-action="session-cleanup-preview"]:enabled' });
+        }
         return;
       }
       if (action.dataset.action === "session-cleanup-selection-clear") {
@@ -34147,7 +34236,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         event.stopPropagation();
         if (action.disabled) return;
         clearSessionCleanupSelection();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ focusSelector: '[data-session-cleanup-select-all="true"]:enabled' });
         return;
       }
       if (action.dataset.action === "session-cleanup-date-toggle") {
@@ -34159,7 +34248,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           sessionCleanupState.dateDraftStart = sessionCleanupState.dateStart;
           sessionCleanupState.dateDraftEnd = sessionCleanupState.dateEnd;
         }
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       if (action.dataset.action === "session-cleanup-date-preset") {
@@ -34168,7 +34257,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         const range = sessionCleanupDatePresetValues(action.dataset.sessionCleanupDatePreset);
         sessionCleanupState.dateDraftStart = range.start;
         sessionCleanupState.dateDraftEnd = range.end;
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible();
         return;
       }
       if (action.dataset.action === "session-cleanup-date-reset") {
@@ -34180,25 +34269,26 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         sessionCleanupState.dateDraftEnd = "";
         sessionCleanupState.datePickerOpen = false;
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-action="session-cleanup-date-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-date-confirm") {
         event.preventDefault();
         event.stopPropagation();
         if (sessionCleanupDateRangeError(sessionCleanupState.dateDraftStart, sessionCleanupState.dateDraftEnd)) {
-          renderSettingsModal("storage");
           return;
         }
         sessionCleanupState.dateStart = sessionCleanupState.dateDraftStart;
         sessionCleanupState.dateEnd = sessionCleanupState.dateDraftEnd;
         sessionCleanupState.datePickerOpen = false;
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-action="session-cleanup-date-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-filters-clear") {
@@ -34209,6 +34299,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         sessionCleanupState.indexPanelHidden = false;
         sessionCleanupState.workdirId = "";
         sessionCleanupState.page = 0;
+        sessionCleanupState.detailOpen = false;
         sessionCleanupState.searchRequestId = "";
         sessionCleanupState.searchResultQuery = "";
         sessionCleanupState.searchResultRevision = "";
@@ -34229,7 +34320,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         sessionCleanupState.sort = "recent";
         clearSessionCleanupSelection();
         persistSessionCleanupFilters();
-        renderSettingsModal("storage");
+        refreshStoragePanelIfVisible({ resetListScroll: true, focusSelector: '[data-session-cleanup-search="true"]' });
         return;
       }
       if (action.dataset.action === "background-usage-view") {
@@ -34490,10 +34581,15 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         requestSessionIndexClear();
         return;
       }
-      if (action.dataset.action === "session-index-toggle") {
+      if (["session-index-toggle", "session-index-close"].includes(action.dataset.action)) {
         event.preventDefault();
         event.stopPropagation();
-        settingsShellDomain.refreshSessionIndexIfStale?.();
+        const closing = action.dataset.action === "session-index-close";
+        if (!closing) {
+          sessionCleanupState.filtersOpen = false;
+          sessionCleanupState.datePickerOpen = false;
+          settingsShellDomain.refreshSessionIndexIfStale?.();
+        }
         const index = sessionIndexDomainState();
         const coverage = String(index?.coverage || "");
         const searchHasNoRows = Boolean(
@@ -34501,7 +34597,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           && !sessionCleanupRows().length
           && coverage !== "full"
         );
-        if (searchHasNoRows) {
+        if (closing) {
+          sessionCleanupState.indexPanelOpen = false;
+          sessionCleanupState.indexPanelHidden = true;
+        } else if (searchHasNoRows) {
           sessionCleanupState.indexPanelHidden = !sessionCleanupState.indexPanelHidden;
         } else {
           sessionCleanupState.indexPanelOpen = !sessionCleanupState.indexPanelOpen;
@@ -34509,7 +34608,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         }
         // Collapsing the details leaves the single warm job running while its
         // compact progress stays visible in this button.
-        refreshStoragePanelIfVisible();
+        refreshStoragePanelIfVisible({ focusSelector: sessionIndexPanelVisible(searchHasNoRows)
+          ? '[data-action="session-index-close"]'
+          : '[data-action="session-index-toggle"]' });
         return;
       }
       if (action.dataset.action === "session-cleanup-preview") {

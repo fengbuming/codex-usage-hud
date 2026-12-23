@@ -248,13 +248,14 @@ def test_session_index_extend_entry_matches_hint_container_and_copy() -> None:
     assert "（${item.estimate}）" not in SESSION_CLEANUP
 
 
-def test_session_index_button_matches_adjacent_control_height() -> None:
+def test_session_index_button_stays_in_sidebar_with_visible_progress() -> None:
     start = LAYOUT_STYLE.index(".codex-usage-hud-session-index-toggle")
     end = LAYOUT_STYLE.index(".codex-usage-hud-session-index-toggle[aria-expanded", start)
     source = LAYOUT_STYLE[start:end]
     assert "height: 32px;" in source
     assert "min-height: 32px;" in source
-    assert "min-height: 32px;" in LAYOUT_STYLE[LAYOUT_STYLE.index(".codex-usage-hud-session-date-trigger,"):]
+    assert "codex-usage-hud-session-sidebar-tools" in SESSION_CLEANUP
+    assert 'role="progressbar" aria-valuenow="${percent}"' in SESSION_CLEANUP
     assert 'data-action="session-index-toggle"' in SESSION_CLEANUP
     assert 'aria-expanded="${expanded ? "true" : "false"}"' in SESSION_CLEANUP
 

@@ -1907,21 +1907,11 @@ assert.deepEqual(events, ["close", { action: "openBackgroundUsage", eventId: "ol
             'action: "openSessionCleanupWorkdir", itemId, inventoryRevision',
             script,
         )
-        self.assertIn('const secondaryWorkdir = workdirButton("secondary");', script)
+        self.assertIn('class="codex-usage-hud-session-sidebar" aria-label="会话分类"', script)
+        self.assertIn('class="codex-usage-hud-session-inspector" aria-label="会话详情"', script)
+        self.assertIn('["最后活动", item.updatedAt ?', script)
         self.assertIn(
-            ".codex-usage-hud-session-row > .codex-usage-hud-session-workdir",
-            script,
-        )
-        self.assertIn(
-            '<span aria-hidden="true"></span><span>最后活动</span>',
-            script,
-        )
-        self.assertIn(
-            'codex-usage-hud-session-workdir-filter"><select data-session-cleanup-filter="workdirId"',
-            script,
-        )
-        self.assertNotIn(
-            'codex-usage-hud-session-workdir-filter"><label><span>工作目录</span>',
+            '<select data-session-cleanup-filter="workdirId" aria-label="工作目录"',
             script,
         )
         self.assertIn(
@@ -1975,16 +1965,16 @@ assert.deepEqual(events, ["close", { action: "openBackgroundUsage", eventId: "ol
         session_payload_end = script.index("function applyPayloadDomains", session_payload_start)
         session_payload_script = script[session_payload_start:session_payload_end]
         self.assertNotIn("restoreOpenSettingsModal();", session_payload_script)
-        self.assertIn("grid-template-columns: repeat(5, minmax(0, 1fr));", script)
+        self.assertIn("grid-template-columns: 156px minmax(0, 1fr) 210px;", script)
         self.assertIn(
             ".codex-usage-hud-session-cleanup:has(> .codex-usage-hud-cleanup-empty-state):not(:has(> .codex-usage-hud-cleanup-scan-strip))",
             script,
         )
 
-    def test_session_search_commits_only_on_button_or_enter_without_interrupting_ime(self) -> None:
+    def test_session_search_supports_immediate_and_debounced_submission(self) -> None:
         script = renderer_hud.RENDERER_HUD_SCRIPT
 
-        self.assertIn("const commitSessionCleanupSearch = (sessionSearch) => {", script)
+        self.assertIn("const commitSessionCleanupSearch = (sessionSearch, { debounce = false } = {}) => {", script)
         self.assertIn('rootScope.listen(root, "keydown", (event) => {', script)
         self.assertIn('event.key !== "Enter" || event.isComposing || event.keyCode === 229', script)
         self.assertIn('data-action="session-cleanup-search-submit"', script)
@@ -1993,11 +1983,10 @@ assert.deepEqual(events, ["close", { action: "openBackgroundUsage", eventId: "ol
         input_end = script.index('rootScope.listen(document, "paste", (event) => {', input_start)
         input_script = script[input_start:input_end]
         self.assertNotIn('renderSettingsModal("storage");', input_script)
-        self.assertIn("IME composition emits input events before the final text is committed.", input_script)
-        self.assertIn("requestSessionCleanupSearch(search);", input_script)
-        self.assertIn('"session_cleanup_search"', input_script)
+        self.assertIn("if (!event.isComposing) commitSessionCleanupSearch(sessionSearch, { debounce: true });", input_script)
+        self.assertIn('"session_cleanup_search"', script)
         self.assertIn('data-session-cleanup-filter="workdirId"', script)
-        self.assertIn("function sessionCleanupWorkdirOptionHtml", script)
+        self.assertIn("function sessionCleanupSidebarHtml", script)
         self.assertIn("const SESSION_CLEANUP_PAGE_SIZE = 30;", script)
         self.assertIn("function sessionCleanupPageRows", script)
         self.assertIn('data-action="session-cleanup-page"', script)

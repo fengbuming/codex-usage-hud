@@ -4038,7 +4038,15 @@ _TEXT_PREFIX = r"""
         if (!root || !modal) return;
         if (modal.hidden) settingsModelListExpanded = false;
         const activeTab = ["storage", "backgroundUsage", "support", "about"].includes(tab) ? tab : "settings";
+        if (activeTab === "storage" && settingsActiveTab === "storage" && !modal.hidden
+          && sessionCleanupState.composingSearch && modal.contains(sessionCleanupState.composingSearch)) {
+          sessionCleanupState.refreshAfterComposition = true;
+          if (status) setSettingsStatus(status);
+          return;
+        }
         if (settingsActiveTab === "storage" && activeTab !== "storage") {
+          sessionCleanupState.composingSearch = null;
+          sessionCleanupState.refreshAfterComposition = false;
           detachSessionIndexUi();
         }
         const preserveSecondaryLayers = !modal.hidden
@@ -7689,6 +7697,8 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           clearBackgroundUsageRequestTimeout("detail");
         }
         modal.hidden = true;
+        sessionCleanupState.composingSearch = null;
+        sessionCleanupState.refreshAfterComposition = false;
         writeSettingsUiState(false, settingsActiveTab);
         // Rebuilt on the next open. Release large hidden tables/forms now,
         // after their draft and scroll state have been captured above.

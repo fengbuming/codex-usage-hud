@@ -13,6 +13,9 @@ const assert = require("node:assert/strict");
 const listeners = new Map();
 const commands = [];
 const layers = [];
+const timers = new Map();
+const frames = [];
+let timerId = 0;
 let renders = 0;
 let sessionCleanupSearchTimer = 0;
 let sessionCleanupElapsedTimer = 0;
@@ -52,8 +55,11 @@ const sessionCleanupState = {
 };
 const ctx = {
   domains: { register: (_name, domain) => domain },
+  frames: { schedule(_key, callback) { frames.push(callback); return frames.length; } },
   lifecycle: {
-    clearTimeout() {}, clearInterval() {}, timeout: () => 1,
+    clearTimeout(id) { timers.delete(id); },
+    clearInterval() {},
+    timeout(_owner, callback) { timers.set(++timerId, callback); return timerId; },
     scope: () => ({ listen: (node, type, callback) => {
       if (node === root) listeners.set(type, [...(listeners.get(type) || []), callback]);
     } }),
@@ -81,18 +87,23 @@ function inventory(count = 95) {
       archived: index < 75, bytes: 1024, descendantCount: 1,
       clientKind: "app", modelProvider: "openai", workdirName: "project", workdirId: "workdir-1",
     })),
-    workdirs: [{ id: "workdir-1", label: "project" }],
+    workdirs: [{ id: "workdir-1", label: "project", sessionCount: count }],
   };
+}
+function dispatch(type, event) {
+  for (const callback of listeners.get(type) || []) callback(event);
 }
 function emit(type, selector, properties = {}) {
   const node = { ...properties, closest: (value) => value === selector ? node : null };
-  const event = { target: node, key: "Enter", preventDefault() {}, stopPropagation() {} };
-  for (const callback of listeners.get(type) || []) callback(event);
+  dispatch(type, { target: node, key: "Enter", preventDefault() {}, stopPropagation() {} });
 }
 function pageSelect(checked = true) {
   emit("change", '[data-session-cleanup-select-all="true"]', { checked });
 }
 function action(name) { emit("click", "[data-action]", { dataset: { action: name } }); }
+function cleanupAction(name, values) {
+  emit("click", "[data-action]", { dataset: { action: "session-cleanup-" + name, ...values } });
+}
 function panel() { return sessionCleanupPanelHtml(); }
 function expandButton() { return panel().match(/<button[^>]*data-action="session-cleanup-select-filtered"[^>]*>/)?.[0]; }
 """
@@ -189,6 +200,112 @@ emit("input", '[data-session-cleanup-search="true"]', { value: "Session" });
 assert.equal(sessionCleanupState.selectedIds.size, 0);
 assert.equal(sessionCleanupState.selectionSnapshot, null);
 assert.equal(sessionCleanupSelectionReady(), false);
+""")
+
+
+def test_browsing_details_and_scopes_is_independent_of_deletion_selection(tmp_path) -> None:
+    _run(tmp_path, r"""
+function chooseDetails(id) { cleanupAction("details", { sessionCleanupDetailId: id }); }
+assert.ok(panel().includes('data-session-cleanup-inspected="session-94"'));
+assert.equal(panel().includes("data-session-cleanup-id="), false);
+assert.equal(storagePanelHtml().includes('data-action="session-cleanup-preview"'), false);
+chooseDetails("session-93");
+assert.ok(panel().includes('data-session-cleanup-inspected="session-93"'));
+assert.ok(panel().includes('data-session-cleanup-jump-id="session-93"'));
+assert.ok(panel().includes('data-session-cleanup-workdir-id="session-93"'));
+assert.equal(sessionCleanupState.selectedIds.size, 0);
+sessionCleanupState.sessionJumpUnavailableIds.add("session-93");
+assert.ok(panel().includes('data-action="session-cleanup-resume-session"'));
+cleanupAction("selection-mode");
+assert.ok(panel().includes("data-session-cleanup-id="));
+pageSelect();
+assert.equal(sessionCleanupState.selectedIds.size, 30);
+chooseDetails("session-92");
+assert.equal(sessionCleanupState.selectedIds.size, 30);
+cleanupAction("selection-mode");
+assert.equal(sessionCleanupState.selectedIds.size, 0);
+assert.equal(panel().includes("data-session-cleanup-id="), false);
+cleanupAction("scope", { sessionCleanupScope: "workdir", sessionCleanupWorkdir: "workdir-1" });
+assert.equal(sessionCleanupState.workdirId, "workdir-1");
+assert.equal(commands.at(-1).workdirId, "workdir-1");
+cleanupAction("scope", { sessionCleanupScope: "archived", sessionCleanupWorkdir: "" });
+assert.equal(sessionCleanupState.archive, "archived");
+assert.equal(sessionCleanupState.workdirId, "");
+assert.equal(commands.at(-1).workdirId, "");
+assert.ok(panel().includes('data-session-cleanup-inspected="session-74"'));
+emit("change", "[data-session-cleanup-filter]", {
+  value: "", dataset: { sessionCleanupFilter: "workdirId" },
+});
+assert.equal(sessionCleanupState.workdirId, "");
+cleanupAction("filters-toggle");
+assert.ok(panel().includes('data-session-cleanup-filter="availability"'));
+cleanupAction("filters-toggle");
+assert.equal(panel().includes('data-session-cleanup-filter="availability"'), false);
+""")
+
+
+def test_search_waits_for_ime_commit_and_defers_background_rebuild(tmp_path) -> None:
+    _run(tmp_path, r"""
+let bodyWrites = 0;
+let prevented = 0;
+const input = {
+  value: "pre",
+  closest: (selector) => selector === '[data-session-cleanup-search="true"]' ? input : null,
+};
+const body = {
+  contains: (node) => node === input,
+  querySelector: () => null,
+  set innerHTML(_) { bodyWrites += 1; },
+};
+modal.hidden = false;
+modal.querySelector = (selector) => selector === ".codex-usage-hud-settings-body" ? body : null;
+const send = (type, extra = {}) => dispatch(type, {
+  target: input, preventDefault() { prevented += 1; }, stopPropagation() {}, ...extra,
+});
+send("input");
+assert.equal(timers.size, 1);
+send("compositionstart");
+assert.equal(timers.size, 0);
+input.value = "prezhongwen";
+send("input", { isComposing: false });
+send("keydown", { key: "Enter", isComposing: false });
+send("keydown", { key: "Escape", isComposing: false });
+assert.equal(prevented, 0);
+assert.equal(commands.length, 0);
+assert.equal(sessionCleanupState.searchDraft, "pre");
+assert.equal(sessionCleanupState.search, "pre");
+assert.equal(refreshStoragePanelIfVisible(), false);
+scheduleStoragePanelRefresh();
+frames.shift()();
+assert.equal(bodyWrites, 0);
+assert.equal(frames.length, 0);
+assert.equal(sessionCleanupState.refreshAfterComposition, true);
+
+input.value = "pre\u4e2d\u6587";
+send("compositionend");
+send("input");
+assert.equal(timers.size, 1);
+assert.equal(bodyWrites, 0);
+frames.shift()();
+assert.equal(bodyWrites, 1);
+assert.equal(sessionCleanupState.refreshAfterComposition, false);
+const [timer, submit] = timers.entries().next().value;
+timers.delete(timer);
+submit();
+assert.deepEqual(commands.map(({ query }) => query), ["pre\u4e2d\u6587"]);
+
+input.value = "next";
+send("input");
+send("compositionstart");
+input.value = "nextpinyin";
+send("input", { isComposing: true });
+input.value = "next";
+send("compositionend");
+assert.equal(timers.size, 1);
+assert.equal(frames.length, 0);
+send("keydown", { key: "Enter" });
+assert.equal(timers.size, 0);
+assert.deepEqual(commands.map(({ query }) => query), ["pre\u4e2d\u6587", "next"]);
 """)
 
 
