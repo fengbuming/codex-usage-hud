@@ -19,6 +19,7 @@ _TEXT_PREFIX = r"""
         providerDeleteHasSessionHistory: false,
         providerModelsFetching: false,
         pricingPreviewRequestId: "",
+        latestOfficialSync: null,
       };
       const codexProviderDrafts = new Map();
       const codexProviderDirty = new Set();
@@ -2855,6 +2856,21 @@ _TEXT_PREFIX = r"""
         ]));
       }
 
+      function latestOfficialModelPrices(settings) {
+        const saved = settings.pricing_sync;
+        const refreshed = pricingWorkflowState.latestOfficialSync;
+        // The preview can arrive before the corresponding settings payload.
+        const sync = refreshed && refreshed.last_checked_at > (saved?.last_checked_at || "")
+          ? refreshed
+          : saved;
+        const rows = Array.isArray(sync?.official_prices) ? sync.official_prices : [];
+        const prices = Object.fromEntries(rows.flatMap((row) => {
+          const model = pricingBareModelId(row?.model);
+          return model ? [[model, { ...pricingPriceFields(row), model }]] : [];
+        }));
+        return Object.keys(prices).length ? prices : null;
+      }
+
       function providerConfigDialogLayer() {
         return document.querySelector(`#${settingsModalId} [data-provider-config-dialog="true"]`);
       }
@@ -2981,8 +2997,7 @@ _TEXT_PREFIX = r"""
       const backgroundModelFailureKeys = new Set();
       let backgroundModelFailureNotice = null;
 
-      function providerBackgroundOptions(models, provider, settings = hudSettingsFromPayload()) {
-        const prices = settingsProviderPriceSourceTable(settings, provider);
+      function providerBackgroundOptions(models, prices) {
         const normalizedPrices = new Map(Object.entries(prices).map(([key, price]) => [normalizePriceModel(key), price]));
         const patterns = [...normalizedPrices].filter(([key]) => /[*?]/.test(key));
         return models.map((model) => {
@@ -3071,8 +3086,12 @@ _TEXT_PREFIX = r"""
         if (!state) return;
         const { catalog, mappings, entry, list, failure } = state;
         const provider = layer.querySelector('[data-provider-config-field="provider_id"]')?.value || layer.dataset?.providerConfigProvider || "";
-        entry.hidden = !failure && !catalog?.length && !mappings.size;
-        const sources = catalog?.length
+        const settings = hudSettingsFromPayload();
+        const officialPrices = layer.dataset?.providerConfigMode === "new" ? latestOfficialModelPrices(settings) : null;
+        const candidates = catalog || Object.keys(officialPrices || {});
+        const prices = officialPrices || settingsProviderPriceSourceTable(settings, provider);
+        entry.hidden = !failure && !candidates.length && !mappings.size;
+        const sources = candidates.length
           ? [...new Set([...Object.keys(providerBackgroundModelLabels), ...mappings.keys()])]
           : Array.from(mappings.keys());
         const sourceModels = failure ? [failure.model, ...sources.filter((source) => source !== failure.model)] : sources;
@@ -3081,8 +3100,8 @@ _TEXT_PREFIX = r"""
           const listed = catalog?.includes(source) === true;
           const failed = failure?.model === source;
           if (listed && !target && !failed) return "";
-          const models = [...new Set([target, ...(listed && !failed ? [] : catalog || [])])].filter((model) => model && model !== source);
-          const options = providerBackgroundOptions(models, provider);
+          const models = [...new Set([target, ...(listed && !failed ? [] : candidates)])].filter((model) => model && model !== source);
+          const options = providerBackgroundOptions(models, prices);
           const hint = failed ? `${backgroundModelTaskLabels[failure.task]} · ${failure.attemptedModel} 不可用`
             : listed ? "目录已列出，可移除映射" : providerBackgroundModelLabels[source] || "";
           return `<label class="codex-usage-hud-provider-background-model-row">
@@ -3093,11 +3112,13 @@ _TEXT_PREFIX = r"""
             </select>
           </label>`;
         }).join("");
-        state.note.textContent = failure && !catalog?.length ? "应用供应商设置后生效。"
+        state.note.textContent = !catalog?.length && candidates.length ? "请确认供应商支持所选模型。单价为美元 / 百万 token。"
+          : failure && !catalog?.length ? "应用供应商设置后生效。"
           : !catalog?.length ? "未获取模型列表，可以移除已有映射。"
           : list.innerHTML ? "单价为美元 / 百万 token。应用供应商设置后生效。"
           : "供应商列表已列出这些后台模型。";
         state.heading.textContent = failure ? "后台模型不可用"
+          : !catalog?.length && candidates.length ? "官方模型价格列表"
           : catalog?.length && sourceModels.some((source) => !catalog.includes(source))
           ? "列表未列出的后台模型" : "已有映射";
       }
@@ -3121,6 +3142,7 @@ _TEXT_PREFIX = r"""
         };
         providerBackgroundPickers.set(layer, state);
         entry.addEventListener("click", () => {
+          syncProviderBackgroundPicker(layer);
           state.show(true);
           back.focus();
         });
@@ -3135,7 +3157,7 @@ _TEXT_PREFIX = r"""
           if (!source) return;
           if (event.target.value) state.mappings.set(source, event.target.value);
           else state.mappings.delete(source);
-          state.entry.hidden = !failure && !state.catalog?.length && !state.mappings.size;
+          if (!state.catalog?.length && !state.mappings.size) syncProviderBackgroundPicker(layer);
         });
         syncProviderBackgroundPicker(layer);
         return state;
@@ -3270,7 +3292,12 @@ _TEXT_PREFIX = r"""
           panel.style.top = down ? `${rect.bottom + 5}px` : "auto";
           panel.style.bottom = down ? "auto" : `${window.innerHeight - rect.top + 5}px`;
           panel.style.maxHeight = `${Math.max(80, Math.min(320, (down ? below : above) - 5))}px`;
-          if (picker.dataset.modelsLoaded !== "true") testProviderConnectivityFromDialog();
+          const isNew = layer.dataset?.providerConfigMode === "new";
+          if (isNew && background) syncProviderBackgroundPicker(layer);
+          const ready = !isNew
+            || !!(layer.querySelector('[data-provider-config-field="base_url"]')?.value.trim()
+              && layer.querySelector('[data-provider-config-field="api_key"]')?.value.trim());
+          if (ready && picker.dataset.modelsLoaded !== "true") testProviderConnectivityFromDialog();
         });
         panel?.addEventListener("toggle", (event) => {
           toggle?.setAttribute("aria-expanded", String(event.newState === "open"));
@@ -3440,12 +3467,9 @@ _TEXT_PREFIX = r"""
               isDefault: usesCodexAuth,
             }),
         );
-        const sourceProvider = isNew
-          ? String(settingsProviderDraft.appProvider || "").trim().toLowerCase()
-          : "";
-        const sourceOptions = settingsProviderDraft.order.map((item) => `
-          <option value="${escapeHtml(item)}" ${item === sourceProvider ? "selected" : ""}>${escapeHtml(providerDisplayName(settings, item))}</option>
-        `).join("");
+        const sourceOptions = isNew ? settingsProviderDraft.order.map((item) => `
+          <option value="${escapeHtml(item)}">${escapeHtml(providerDisplayName(settings, item))}</option>
+        `).join("") : "";
         closeSettingsConfirm();
         const layer = document.createElement("div");
         layer.className = "codex-usage-hud-settings-confirm-layer";
@@ -3550,7 +3574,7 @@ _TEXT_PREFIX = r"""
                 <label><input type="radio" name="codex-provider-scope" value="included"> 纳入统计</label>
                 <label class="codex-usage-hud-provider-config-copy">复制模型列表 / 单价配置
                   <select data-provider-config-field="source_provider">
-                    <option value="">不复制，使用当前默认价格</option>
+                    <option value="">${latestOfficialModelPrices(settings) ? "最新官方模型价格（默认）" : "内置默认价格"}</option>
                     ${sourceOptions}
                   </select>
                 </label>
@@ -3761,6 +3785,7 @@ _TEXT_PREFIX = r"""
           const sourceProvider = String(sourceNode?.value || "").trim().toLowerCase();
           const sourceEntry = settingsProviderDraft.providers[sourceProvider];
           const sourceTable = sourceEntry?.settings?.model_prices
+            || latestOfficialModelPrices(settings)
             || settings.default_model_prices
             || settings.model_prices;
           const includeInStats = layer.querySelector('input[name="codex-provider-scope"]:checked')?.value === "included";
@@ -4729,6 +4754,9 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           return;
         }
         if (String(status.kind || "") === "error") return;
+        if (action === "fetchPricesPreview" && Array.isArray(status.pricingSync?.official_prices)) {
+          pricingWorkflowState.latestOfficialSync = status.pricingSync;
+        }
         // 「确认更新」提交成功后必须立刻反映新价格：否则价格弹窗与单价表会停在
         // 旧值上，看起来像没有生效。当前供应商若有未保存的单价草稿则保留表单，
         // 不覆盖用户正在编辑的内容。
@@ -6368,6 +6396,8 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           support_url: String(settings.support_url || "https://github.com/fengbuming/codex-usage-hud").trim(),
           model_prices: settings.model_prices,
         };
+        // Official snapshot and comparison status are maintained by the daemon.
+        delete next.pricing_sync;
         if (settingNode("stop_hud_on_lock_screen")) {
           next.stop_hud_on_lock_screen = !!settingNode("stop_hud_on_lock_screen").checked;
         }
@@ -7037,7 +7067,9 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         const skipped = Number(preview?.skippedCount ?? preview?.skipped ?? 0);
         const changeCount = Number(preview?.changeCount || 0);
         const conflicts = Array.isArray(preview?.conflicts) ? preview.conflicts : [];
-        const warnings = Array.isArray(preview?.warnings) ? preview.warnings : [];
+        const warnings = (Array.isArray(preview?.warnings) ? preview.warnings : []).filter(
+          (warning) => !officialPreview || !/^(?:ignored top-level fields:|prices\[\d+\] ignored fields:)/.test(String(warning)),
+        );
         const prices = Array.isArray(preview?.prices) ? preview.prices : [];
         const historicalCount = prices.filter(
           (row) => String(row?.catalog_status || "active") === "historical",
@@ -7311,6 +7343,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
 
       function fetchPricesFromModal() {
         const settings = collectSettingsForm();
+        const pricingSync = hudSettingsFromPayload().pricing_sync;
         const provider = String(settingsProviderDraft?.activeProvider || "").trim().toLowerCase();
         const url = String(settings?.provider_settings?.[provider]?.pricing_url || settings.pricing_url || "").trim();
         pricingWorkflowState.pendingMode = "fetch";
@@ -7318,7 +7351,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         pricingWorkflowState.pendingUrl = url;
         pricingWorkflowState.importSourcePayload = null;
         pricingWorkflowState.importPayload = null;
-        const cached = pricingCachedPreview(settings, provider);
+        const cached = pricingCachedPreview({ pricing_sync: pricingSync }, provider);
         const committablePrices = cached.prices.filter((row) => !row.officialMissing);
         const activeCommittablePrices = committablePrices.filter(
           (row) => String(row.catalog_status || "active") === "active",
@@ -7334,7 +7367,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         openPricingImportPreview(cached, null, {
           official: true,
           checkedAt: cached.checkedAt,
-          pricingSync: settings.pricing_sync,
+          pricingSync,
           pricingSource: cached.source === "bundled" ? { bundled: true, checked_at: cached.snapshotCheckedAt, download_error: cached.error } : null,
           refreshing: true,
         });

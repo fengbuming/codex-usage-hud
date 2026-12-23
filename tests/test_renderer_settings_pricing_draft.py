@@ -305,6 +305,113 @@ console.log("pricing unread indicators ok");
     assert "pricing unread indicators ok" in completed.stdout
 
 
+def test_new_provider_uses_latest_official_preview_before_settings_refresh(tmp_path) -> None:
+    body = r"""
+const version = "test";
+const settingsCommandBindingName = "settingsCommand";
+const commands = [];
+ctx.bindings.available = () => true;
+ctx.bindings.send = (_name, command) => { commands.push(command); return true; };
+
+const fields = {
+  base_url: makeNode({ value: "https://example.com/v1" }),
+  api_key: makeNode({ value: "test-key" }),
+  env_key: makeNode({ value: "TEST_PROVIDER_KEY" }),
+  provider_id: makeNode({ value: "" }),
+  source_provider: makeNode({ value: "" }),
+};
+let layer = null;
+const dialog = makeNode({ appendChild: (node) => { layer = node; } });
+document.createElement = () => makeNode({
+  remove: () => { layer = null; },
+  querySelector: (selector) => fields[selector.match(/data-provider-config-field="([^"]+)"/)?.[1]] || null,
+});
+document.querySelector = (selector) => {
+  if (selector.endsWith(".codex-usage-hud-settings-dialog")) return dialog;
+  if (selector.endsWith('[data-settings-confirm="true"]')) return layer;
+  if (selector.endsWith('[data-provider-config-dialog="true"]')) return layer?.dataset.providerConfigDialog ? layer : null;
+  return null;
+};
+
+const firstPrice = { model: "official-new", input: 1, output: 5 };
+const latestPrices = [
+  { model: "official-new", input: 2, cached_input: 0.2, cache_write: 2.5, output: 10, reasoning: 10 },
+  { model: "official-old", input: 4, output: 20, catalog_status: "historical" },
+];
+const demoPrice = { model: "demo-model", input: 99, output: 100 };
+payload = { settings: {
+  app_provider: "demo",
+  provider_order: ["demo"],
+  provider_settings: { demo: { model_prices: { "demo-model": demoPrice } } },
+  default_model_prices: { builtin: { model: "builtin", input: 1, output: 1 } },
+  pricing_sync: {
+    scope_provider: "demo",
+    last_checked_at: "2026-01-01T00:00:00.000Z",
+    official_prices: [firstPrice],
+    pending_prices: [firstPrice],
+  },
+} };
+settingsShellDomain.fetchPricesFromModal();
+const request = commands.at(-1);
+assert.equal(request.action, "fetchPricesPreview");
+const warnings = ["ignored top-level fields: extra", "prices[0] ignored fields: currency", "A separate warning"];
+settingsShellDomain.applySettingsCommandStatus({
+  settingsCommandStatus: {
+    action: request.action,
+    requestId: request.requestId,
+    message: "Fetched",
+    pricingSync: {
+      scope_provider: "demo",
+      last_checked_at: "2026-01-02T00:00:00.000Z",
+      official_prices: latestPrices,
+    },
+    pricingPreview: { changeCount: 0, prices: latestPrices, warnings },
+  },
+});
+assert.match(layer.innerHTML, /官方模型价格/);
+assert.doesNotMatch(layer.innerHTML, /ignored.*fields/);
+assert.match(layer.innerHTML, /A separate warning/);
+settingsShellDomain.applySettingsCommandStatus({
+  settingsCommandStatus: {
+    action: "pricingImportPreview", message: "Imported",
+    pricingPreview: { prices: [demoPrice], warnings },
+  },
+});
+assert.match(layer.innerHTML, /prices\[0\] ignored fields: currency/);
+
+function openNewProvider(id, source, label) {
+  fields.provider_id.value = id;
+  fields.source_provider.value = source;
+  settingsShellDomain.openProviderConfigDialog(id, { isNew: true });
+  assert.match(layer.innerHTML, label);
+  assert.doesNotMatch(layer.innerHTML, /<option value="demo" selected/);
+  assert.equal(settingsShellDomain.applyProviderConfigDialog(), true);
+  assert.equal(commands.at(-1).action, "savePricing");
+  assert.equal(commands.at(-1).settings.pricing_sync, undefined);
+  return commands.at(-1).settings.provider_settings[id].model_prices;
+}
+
+assert.deepEqual(openNewProvider("new-official", "", /最新官方模型价格（默认）/), {
+  "official-new": { ...latestPrices[0], provider: "new-official" },
+  "official-old": {
+    model: "official-old", input: 4, cached_input: 0, cache_write: 0,
+    output: 20, reasoning: 20, provider: "new-official",
+  },
+});
+const copied = openNewProvider("new-copy", "demo", /最新官方模型价格（默认）/);
+assert.deepEqual(Object.keys(copied), ["demo-model"]);
+assert.equal(copied["demo-model"].input, 99);
+assert.equal(copied["demo-model"].provider, "new-copy");
+"""
+    script_path = tmp_path / "new_provider_official_prices.js"
+    script_path.write_text("\n".join([_HOST_STUBS, SETTINGS_SHELL, body]), encoding="utf-8")
+    completed = subprocess.run(
+        ["node", str(script_path)], capture_output=True, text=True,
+        encoding="utf-8", check=False,
+    )
+    assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}"
+
+
 def test_weekly_missing_price_models_follow_provider_and_refresh_in_open_settings(tmp_path) -> None:
     body = r"""
 payload = {

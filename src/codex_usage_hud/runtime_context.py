@@ -246,10 +246,18 @@ def _initialize_runtime_context_resources(context: RuntimeContext) -> None:
             )
             prices, metadata = fetch_pricing_snapshot()
             changes = classify_price_changes(local, prices.values())
-            official_rows = [{**price.to_dict(), "provider": context.app_provider} for price in prices.values()]
-            merged = merge_pricing_rows(official_rows, local, context.app_provider)
+            official_rows = [price.to_dict() for price in prices.values()]
+            merged = merge_pricing_rows(
+                ({**row, "provider": context.app_provider} for row in official_rows),
+                local,
+                context.app_provider,
+            )
             applied = [item for item in changes if str(item.get("kind") or "") != "removed"]
-            return {"ok": True, "count": len(prices), "changes": changes, "changeCount": len(applied), "prices": merged, "metadata": metadata}
+            return {
+                "ok": True, "count": len(prices), "changes": changes,
+                "changeCount": len(applied), "prices": merged,
+                "official_prices": official_rows, "metadata": metadata,
+            }
         def _pricing_publish(result: object) -> None:
             payload = dict(result) if isinstance(result, dict) else {}
             try:
@@ -266,6 +274,7 @@ def _initialize_runtime_context_resources(context: RuntimeContext) -> None:
                     if not used_fallback:
                         sync["last_success_at"] = sync["last_checked_at"]
                     sync.update({"scope_provider": context.app_provider, "source_hash": str(metadata.get("source_hash") or ""), "pending_changes": list(payload.get("changes") or []), "pending_prices": list(payload.get("prices") or []), "unread_change_count": change_count})
+                    sync["official_prices"] = list(payload["official_prices"])
                 context.settings_store.save(replace(current, pricing_sync=sync))
                 context.user_config = replace(current, pricing_sync=sync)
             except Exception:

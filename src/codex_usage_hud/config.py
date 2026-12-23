@@ -105,6 +105,16 @@ def _normalize_pricing_sync(value: Any) -> dict[str, Any]:
     result["pending_changes"] = list(changes[:500]) if isinstance(changes, list) else []
     pending_prices = value.get("pending_prices")
     result["pending_prices"] = list(pending_prices[:500]) if isinstance(pending_prices, list) else []
+    official_prices = value.get("official_prices")
+    if isinstance(official_prices, list):
+        result["official_prices"] = official_prices[:500]
+    elif result["snapshot_checked_at"] or result["source_hash"]:
+        # Older configurations stored the official snapshot in the pending comparison.
+        result["official_prices"] = [
+            row for row in result["pending_prices"]
+            if isinstance(row, Mapping) and not row.get("officialMissing")
+            and row.get("catalog_status") != "local_only"
+        ]
     try:
         result["unread_change_count"] = max(0, int(value.get("unread_change_count", 0)))
     except (TypeError, ValueError):

@@ -300,6 +300,7 @@ def test_apply_pricing_sync_preserves_local_prices_and_clears_unread_state() -> 
             },
             "pricing_sync": {
                 "unread_change_count": 2,
+                "snapshot_checked_at": "2026-01-01T00:00:00Z",
                 "pending_changes": [{"model": "official", "kind": "added"}],
                 "pending_prices": [
                     {
@@ -329,6 +330,7 @@ def test_apply_pricing_sync_preserves_local_prices_and_clears_unread_state() -> 
     assert prices["obsolete"].output == 2
     assert state["config"].pricing_sync["unread_change_count"] == 0
     assert state["config"].pricing_sync["pending_prices"] == []
+    assert [row["model"] for row in state["config"].pricing_sync["official_prices"]] == ["official"]
     assert state["config"].pricing_versions
 
 
@@ -493,6 +495,8 @@ def test_official_preview_keeps_locally_configured_models_missing_from_snapshot(
         "gpt-6-astra",
         "gpt-5.4",
     ]
+    snapshot = [official.to_dict()]
+    assert result["pricingSync"]["official_prices"] == snapshot
 
     applied = handle_general_command({"action": "applyPricingSync"}, _ports(state))
     assert not applied["kind"]
@@ -501,6 +505,8 @@ def test_official_preview_keeps_locally_configured_models_missing_from_snapshot(
     assert prices["gpt-5.4"].to_dict()["input"] == local_row["input"]
     assert prices["gpt-5.4"].to_dict()["output"] == local_row["output"]
     assert state["config"].pricing_sync["pending_prices"] == []
+    reloaded = UserConfig.from_dict(state["config"].to_dict())
+    assert reloaded.pricing_sync["official_prices"] == snapshot
 
 
 def test_official_preview_keeps_historical_models_without_counting_them_as_changes() -> None:

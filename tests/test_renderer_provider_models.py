@@ -15,14 +15,13 @@ def test_background_picker_prices_sort_numerically_and_keep_missing_last():
     end = SETTINGS.index("      const backgroundModelTaskLabels", start)
     run_js(r"""
 const assert = require('node:assert/strict');
-const settingsProviderPriceSourceTable = (settings, provider) => settings[provider];
 const normalizePriceModel = (model) => model.toLowerCase().split('/').at(-1);
 const priceModelPatternMatches = (pattern, model) => model.startsWith(pattern.slice(0, -1));
 """ + SETTINGS[start:end] + r"""
 const models = ['missing', 'premium', 'lower', 'higher-output', 'vendor/free', 'family-fast'];
-const actual = providerBackgroundOptions(models, 'demo', {
-  demo: {premium:{input:10,output:12}, lower:{input:2,output:3}, 'higher-output':{input:2,output:5},
-    free:{input:0,output:0}, 'family-*':{input:3,output:9}}
+const actual = providerBackgroundOptions(models, {
+  premium:{input:10,output:12}, lower:{input:2,output:3}, 'higher-output':{input:2,output:5},
+  free:{input:0,output:0}, 'family-*':{input:3,output:9}
 });
 assert.deepEqual(actual.map(x=>x.model), ['vendor/free','lower','higher-output','family-fast','premium','missing']);
 assert.deepEqual(actual[0].price, {input:0,output:0});
@@ -371,10 +370,13 @@ picker.querySelector = selector => ({
   '[data-provider-config-models-list=""]': chatList,
 })[selector];
 picker.querySelectorAll = () => [];
-const layer = {querySelector: () => picker, querySelectorAll: () => []};
+const layer = {dataset: {}, querySelector: () => picker, querySelectorAll: () => []};
 const hudSettingsFromPayload = () => ({});
 const settingsProviderPriceSourceTable = () => ({});
-const normalizePriceModel = String;
+const latestOfficialModelPrices = () => ({'official-model': {input: 8, output: 40}});
+const normalizePriceModel = model => model.toLowerCase().split('/').at(-1);
+const priceModelPatternMatches = () => false;
+const pricingShortPrice = price => [price.input, price.output].join('/');
 function escapeHtml(text) {
   return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 }
@@ -402,6 +404,16 @@ assert.match(list.innerHTML, /目录已列出/);
 assert.deepEqual(providerBackgroundMappings(layer), {'gpt-6-luna': 'other-luna'});
 list.events.change({target: {getAttribute: () => 'gpt-6-luna', value: ''}});
 assert.deepEqual(providerBackgroundMappings(layer), {});
+
+const newLayer = {...layer, dataset: {providerConfigMode: 'new'}};
+bindProviderBackgroundPicker(newLayer, picker, {});
+assert.equal(entry.hidden, false, 'new providers can configure mappings before the fetch');
+assert.match(list.innerHTML, /value="official-model">official-model · 8\/40/);
+renderProviderDesktopModelOptions(newLayer, ['vendor/official-model', 'vendor-only']);
+assert.doesNotMatch(list.innerHTML, /value="official-model"/);
+assert.match(list.innerHTML, /value="vendor\/official-model">vendor\/official-model · 8\/40/);
+assert.match(list.innerHTML, /value="vendor-only">vendor-only · 无单价/);
+assert.doesNotMatch(chatList.innerHTML, / checked/);
 ''')
 
 
@@ -472,6 +484,17 @@ panel.emit('keydown',{key:'Escape',preventDefault(){prevented=true;},stopPropaga
 assert.equal(panel.open,false);
 assert.equal(toggle.focused,true);
 assert(prevented&&stopped,'Escape is handled before the parent application');
+
+layer.dataset = {providerConfigMode:'new'};
+picker.dataset.modelsLoaded = 'false';
+fields.base_url.value = 'https://example.com/v1';
+fields.api_key.value = '';
+pricingWorkflowState.providerModelsFetching = false;
+panel.emit('beforetoggle',{newState:'open'});
+assert.equal(requests,2,'new providers can open the picker before entering credentials');
+fields.api_key.value = 'test-key';
+panel.emit('beforetoggle',{newState:'open'});
+assert.equal(requests,3,'entering the credentials allows the catalog fetch');
 ''')
 
 

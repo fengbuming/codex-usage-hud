@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -1723,33 +1723,18 @@ def handle_general_command(
             )
             url = str(command.get("url") or provider_url or "").strip()
             official = str(command.get("reason") or "") == "official-sync"
-            local_prices = (
-                config.provider_settings[provider].model_prices
-                if provider and provider in config.provider_settings
-                else config.model_prices
-            )
             metadata: dict[str, object] = {}
-            official_prices: dict[str, OfficialPrice] = {}
+            snapshot_rows: list[dict[str, object]] = []
+            comparison_prices: Iterable[OfficialPrice]
             if official:
                 official_prices, metadata = fetch_pricing_snapshot()
-                fetched = {
-                    model: ModelPrice(
-                        input=float(price.input), cached_input=float(price.cached_input),
-                        cache_write=float(price.cache_write), output=float(price.output),
-                        reasoning=float(price.reasoning), model=model, provider=provider,
-                    )
-                    for model, price in official_prices.items()
-                }
+                snapshot_rows = [price.to_dict() for price in official_prices.values()]
+                legacy_payload = {"prices": [{**row, "provider": provider} for row in snapshot_rows]}
+                comparison_prices = official_prices.values()
+                fetched_count = len(snapshot_rows)
             else:
                 fetched = ports.fetch_prices(url)
-            if official:
-                legacy_payload = {
-                    "prices": [
-                        {**price.to_dict(), "provider": provider}
-                        for price in official_prices.values()
-                    ],
-                }
-            else:
+                fetched_count = len(fetched)
                 legacy_payload = {
                     "model_prices": {
                         key: (
@@ -1760,6 +1745,26 @@ def handle_general_command(
                         for key, value in fetched.items()
                     }
                 }
+                comparison_prices = [
+                    OfficialPrice(
+                        model=key,
+                        input=Decimal(str(value.input)),
+                        cached_input=Decimal(str(value.cached_input)),
+                        cache_write=Decimal(str(value.cache_write)),
+                        output=Decimal(str(value.output)),
+                        reasoning=Decimal(str(value.reasoning)),
+                    )
+                    for key, value in fetched.items()
+                    if isinstance(value, ModelPrice)
+                ]
+            # The fetch can overlap a settings save. Compare with and persist
+            # against the configuration that is current when the result arrives.
+            config = ports.load_config()
+            local_prices = (
+                config.provider_settings[provider].model_prices
+                if provider and provider in config.provider_settings
+                else config.model_prices
+            )
             payload = _pricing_payload_with_default_effective_at(
                 legacy_payload,
                 _current_pricing_effective_at(),
@@ -1771,28 +1776,14 @@ def handle_general_command(
                     if isinstance(row, Mapping)
                 ]
             preview = config.preview_pricing_import(payload)
-            price_changes = classify_price_changes(
-                local_prices,
-                official_prices.values() if official else (
-                    OfficialPrice(
-                        model=key,
-                        input=Decimal(str(value.input)),
-                        cached_input=Decimal(str(value.cached_input)),
-                        cache_write=Decimal(str(value.cache_write)),
-                        output=Decimal(str(value.output)),
-                        reasoning=Decimal(str(value.reasoning)),
-                    )
-                    for key, value in fetched.items()
-                    if isinstance(value, ModelPrice)
-                ),
-            )
+            price_changes = classify_price_changes(local_prices, comparison_prices)
             checked_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             used_fallback = bool(metadata.get("bundled"))
             download_error = str(metadata.get("download_error") or "").strip()
             preview_payload = preview.to_dict()
             official_rows = [
-                {**price.to_dict(), "provider": provider, "officialMissing": False}
-                for price in official_prices.values()
+                {**row, "provider": provider}
+                for row in snapshot_rows
             ] if official else [
                 {**row, "officialMissing": False}
                 for row in preview_payload.get("prices", [])
@@ -1821,9 +1812,11 @@ def handle_general_command(
                     "unread_change_count": len(applied_changes),
                 }
             )
+            if official:
+                sync["official_prices"] = snapshot_rows
             ports.save_config(replace(config, pricing_sync=sync))
             status = _status(
-                f"已拉取 {len(fetched)} 个模型价格；确认后才会保存。"
+                f"已拉取 {fetched_count} 个模型价格；确认后才会保存。"
             )
             preview_payload.update(
                 {
