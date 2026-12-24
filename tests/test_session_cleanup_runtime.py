@@ -14,6 +14,7 @@ import pytest
 from codex_usage_hud.core.runtime_events import RuntimeEventBus
 from codex_usage_hud.core.session_cleanup import SessionCleanupError, SessionCleanupManager
 from codex_usage_hud.core.session_index_job import SessionIndexWarmJob
+from codex_usage_hud.platforms.file_watcher import FileChangeWatcher
 from codex_usage_hud.runtime_commands import RuntimeCommandPorts, handle_session_index_command
 from codex_usage_hud.session_cleanup_runtime import SessionCleanupWorker
 
@@ -879,6 +880,9 @@ def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index(
             runtime_events=RuntimeEventBus(),
         )
         worker = SessionCleanupWorker(context, manager, on_deleted=lambda *_args: None)
+        worker._search_watcher = FileChangeWatcher(
+            worker._on_search_files_changed, fallback_poll_seconds=0.05, force_polling=True
+        )
         job = None
         if use_warm_job:
             job = SessionIndexWarmJob(
