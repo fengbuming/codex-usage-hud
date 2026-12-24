@@ -121,9 +121,7 @@ def test_request_hud_renders_live_speed_in_collapsed_and_expanded_views() -> Non
     script = renderer_script._RENDERER_HUD_SCRIPT_TEMPLATE
 
     assert LAYOUT_MARKUP.count('data-field="outputSpeed" hidden') == 2
-    assert LAYOUT_MARKUP.count("${requestBackgroundActionsMarkup()}") == 1
-    assert "? requestBackgroundActionsMarkup()" in LAYOUT_MARKUP
-    assert "background-ambient-shelf" not in LAYOUT_MARKUP
+    assert 'data-notification-visible="false"' in LAYOUT_MARKUP
     assert "function renderOutputSpeed(root, payload)" in script
     assert '["running", "confirmed"].includes(payload?.requestStatus) && mode === "estimated"' in script
     assert 'payload?.requestStatus === "confirmed" && mode === "measured"' in script
@@ -134,7 +132,8 @@ def test_request_hud_renders_live_speed_in_collapsed_and_expanded_views() -> Non
     assert 'data-speed-mode="estimated"' in LAYOUT_STYLE
     assert "recent" not in LAYOUT_STYLE
     assert "日志回退使用已确认 token 与响应记录时长" in script
-    assert '.codex-usage-hud-background-actions > [data-visible="true"]' in LAYOUT_STYLE
+    assert "collapsed.dataset.notificationVisible = String(visible)" in script
+    assert 'data-notification-visible="true"' in LAYOUT_STYLE
     assert "完整输出 usage ÷ 请求发出至 response.completed 的时间" in script
 
 

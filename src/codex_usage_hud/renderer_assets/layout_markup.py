@@ -33,22 +33,16 @@ TEXT = r"""
         `;
       }
 
-      function requestBackgroundActionsMarkup() {
-        return `
-          <div class="codex-usage-hud-background-actions">
-            ${backgroundUsageNotificationMarkup()}
-            <button type="button" class="codex-usage-hud-background-history-button"
-              data-action="background-usage-open-ambient" data-visible="false"
-              aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
-              title="后台轨迹" aria-label="后台轨迹" hidden>
-              <span class="codex-usage-hud-background-history-button-glyph" aria-hidden="true"></span>
-            </button>
-          </div>
-        `;
-      }
-
       function sessionBackgroundMarkup() {
         return `
+          <button type="button" class="codex-usage-hud-background-ambient-shelf"
+            data-action="background-usage-open-ambient" data-visible="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
+            title="后台轨迹" aria-label="展开后台轨迹" hidden>
+            <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>后台轨迹</span>
+          </button>
+          <div class="codex-usage-hud-background-ambient-trace" data-background-ambient-trace aria-hidden="true"></div>
           <section id="${rootId}-background-ambient" class="codex-usage-hud-background-popover"
             role="dialog" aria-label="后台轨迹" data-background-ambient hidden>
             <header><strong>后台轨迹</strong><span>今日</span></header>
@@ -85,12 +79,12 @@ TEXT = r"""
             ? `<span class="codex-usage-hud-connection-dot" data-field="connectionDot" data-state="ok" title="CDP 连接正常" aria-label="CDP 连接正常" role="img"></span>`
             : "");
         const backgroundNotificationMarkup = name === "request"
-          ? requestBackgroundActionsMarkup()
+          ? backgroundUsageNotificationMarkup()
           : "";
         return `
           <div class="codex-usage-hud-panel ${PANEL[name].className}" data-panel="${name}" data-expanded="false" role="status" aria-live="polite">
             ${resizeEdgesMarkup()}
-            <div class="codex-usage-hud-collapsed" data-has-settings="${name === "top" ? "true" : "false"}" data-has-badge="${name === "request" && composerBadgeEnabled ? "true" : "false"}">
+            <div class="codex-usage-hud-collapsed" data-has-settings="${name === "top" ? "true" : "false"}" data-has-badge="${name === "request" && composerBadgeEnabled ? "true" : "false"}" data-notification-visible="false">
               ${leftControlsMarkup}
               <button class="codex-usage-hud-main" data-action="toggle" data-has-glyph="${glyph ? "true" : "false"}" aria-label="${ariaLabel}">
                 ${glyphMarkup}
@@ -246,14 +240,14 @@ TEXT = r"""
             <div class="codex-usage-hud-request-subhead"><span>轮次流水</span><span>最新在上</span></div>
             <div class="codex-usage-hud-request-list" data-field="requestRows"></div>
             <div class="codex-usage-hud-active-session-candidates" data-field="activeSessionCandidates" hidden></div>
-            <div class="codex-usage-hud-panel-header" data-action="toggle">
+            <div class="codex-usage-hud-panel-header" data-action="toggle" data-notification-visible="false">
               <div class="codex-usage-hud-left-controls">
                 <button class="codex-usage-hud-handle" data-action="move" title="移动" aria-label="移动">⋮⋮</button>
                 <span class="codex-usage-hud-connection-dot" data-field="connectionDot" data-state="ok" title="CDP 连接正常" aria-label="CDP 连接正常" role="img"></span>
               </div>
               <div class="codex-usage-hud-title codex-usage-hud-line" data-action="toggle" data-field="requestLineExpanded"></div>
               <span class="codex-usage-hud-output-speed" data-field="outputSpeed" hidden><span data-field="outputSpeedValue"></span><span class="codex-usage-hud-speed-icon" data-field="outputSpeedIcon" role="img"></span></span>
-              ${requestBackgroundActionsMarkup()}
+              ${backgroundUsageNotificationMarkup()}
             </div>
             ${requestExpandedResizeMarkup()}
           </div>

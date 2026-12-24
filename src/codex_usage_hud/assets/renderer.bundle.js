@@ -8001,6 +8001,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             button.dataset.active = "true";
           }
           button.dataset.signature = signature;
+          const collapsed = button.closest(".codex-usage-hud-collapsed");
+          const header = button.closest(".codex-usage-hud-panel-header");
+          if (collapsed) collapsed.dataset.notificationVisible = String(visible);
+          if (header) header.dataset.notificationVisible = String(visible);
           button.setAttribute("aria-hidden", String(!visible));
           button.setAttribute("aria-expanded", String(sessionBackground?.anchor === button));
           button.tabIndex = visible ? 0 : -1;
@@ -8049,22 +8053,20 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
 
       function renderAmbientBackground(root, payload) {
         if (payload?.cachedPreview) return;
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
         const popup = root.querySelector("[data-background-ambient]");
-        if (!popup) return;
+        if (!shelf || !popup) return;
         const records = ambientBackgroundRecords(payload);
         ambientRecords = records;
         const visible = records.length > 0;
         const signature = backgroundRecordsSignature(records);
-        for (const button of root.querySelectorAll('[data-action="background-usage-open-ambient"]')) {
-          button.hidden = !visible;
-          button.dataset.visible = String(visible);
-          if (!visible) button.dataset.active = "false";
-          if (visible && button.dataset.signature !== signature && !document.hidden && button.getClientRects().length) {
-            button.dataset.active = "true";
-          }
-          button.dataset.signature = signature;
-        }
+        const previousSignature = shelf.dataset.signature || "";
+        shelf.dataset.visible = String(visible);
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        shelf.dataset.signature = signature;
         if (!visible) {
+          shelf.hidden = true;
+          if (trace) trace.dataset.pulse = "false";
           closeAmbientBackground(root);
           return;
         }
@@ -8079,20 +8081,37 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
               .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
           }
         }
-        positionAmbientBackground(root);
+        if (signature !== previousSignature || ambientBackground) positionAmbientBackground(root);
+        if (signature !== previousSignature && !document.hidden && trace && !trace.hidden) {
+          trace.dataset.pulse = "true";
+        }
       }
 
       function positionAmbientBackground(root) {
-        if (!ambientBackground) return;
-        const { anchor } = ambientBackground;
-        const panel = anchor.closest('[data-panel="request"]');
-        const popup = root.querySelector("[data-background-ambient]");
-        if (!popup || !anchor.getClientRects().length ||
-          panel?.dataset.awaitingChrome === "true" || root.dataset.hudReady === "false") {
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        if (shelf?.dataset.visible !== "true") return;
+        const panel = root.querySelector('[data-panel="request"]');
+        const bounds = panel?.getBoundingClientRect();
+        const trace = root.querySelector("[data-background-ambient-trace]");
+        const available = bounds?.width > 0 && bounds?.height > 0
+          && panel.dataset.awaitingChrome !== "true" && root.dataset.hudReady !== "false";
+        shelf.hidden = !available;
+        if (trace) trace.hidden = !available;
+        if (!available) {
+          if (trace) trace.dataset.pulse = "false";
           closeAmbientBackground(root);
           return;
         }
-        positionBackgroundPopup(popup, anchor.getBoundingClientRect());
+        const top = bounds.top >= 42 ? bounds.top - 30 : Math.max(8, Math.min(innerHeight - 30, bounds.bottom + 8));
+        shelf.style.left = `${Math.max(8, Math.min(bounds.right - shelf.offsetWidth - 12, innerWidth - shelf.offsetWidth - 8))}px`;
+        shelf.style.top = `${top}px`;
+        if (trace) {
+          trace.style.left = `${Math.max(8, Math.min(bounds.right - 94, innerWidth - 96))}px`;
+          trace.style.top = `${top - 2}px`;
+        }
+        if (!ambientBackground) return;
+        const popup = root.querySelector("[data-background-ambient]");
+        if (popup) positionBackgroundPopup(popup, shelf.getBoundingClientRect());
       }
 
       function closeAmbientBackground(root, restoreFocus = false) {
@@ -9463,9 +9482,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       ctx.lifecycle.listen("background_usage_git", document, "pointerdown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_git", document, "keydown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_ambient", document, "animationend", (event) => {
-        if (event.animationName === "codex-usage-hud-background-history-update") {
-          const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-ambient"]`);
-          if (button) button.dataset.active = "false";
+        if (event.animationName === "codex-usage-hud-background-trace") {
+          const trace = event.target?.closest?.(`#${rootId} [data-background-ambient-trace]`);
+          if (trace) trace.dataset.pulse = "false";
         }
         if (event.animationName === "codex-usage-hud-background-breathe") {
           const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-notification"]`);
@@ -9476,9 +9495,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         if (!document.hidden) return;
         cancelBackgroundHover();
         const root = document.getElementById(rootId);
-        root?.querySelectorAll('[data-active="true"]:is([data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"])').forEach((button) => {
+        root?.querySelectorAll('[data-active="true"][data-action="background-usage-open-notification"]').forEach((button) => {
           button.dataset.active = "false";
         });
+        const trace = root?.querySelector("[data-background-ambient-trace]");
+        if (trace) trace.dataset.pulse = "false";
         if (root && sessionBackground?.preview) closeSessionBackground(root);
         if (root && ambientBackground?.preview) closeAmbientBackground(root);
       });
@@ -20451,11 +20472,11 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"] {
             grid-template-columns: auto minmax(0, 1fr) auto auto;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-collapsed:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto 22px;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"]:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"][data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto auto 22px;
           }
           #${rootId} .${requestClass} .codex-usage-hud-main[data-has-glyph="false"] {
             grid-template-columns: minmax(0, 1fr);
@@ -20805,70 +20826,61 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             15% { opacity: .62; }
             52% { transform: scale(1.16); opacity: 1; }
           }
-          #${rootId} .codex-usage-hud-background-actions {
-            display: flex;
-            align-items: center;
-            grid-column: -2 / -1;
-            gap: 2px;
-          }
-          #${rootId} .codex-usage-hud-background-actions:not(:has([data-visible="true"])) {
-            display: none;
-          }
-          #${rootId} :is(.codex-usage-hud-collapsed, .codex-usage-hud-panel-header):has(> .codex-usage-hud-background-actions > [data-visible="true"])
-            > :is(.codex-usage-hud-token-badge, .codex-usage-hud-output-speed) {
-            min-width: 0;
-            max-width: 100%;
-            overflow: hidden;
-          }
-          #${rootId} .codex-usage-hud-background-history-button {
-            display: inline-grid;
-            place-items: center;
-            width: 22px;
-            height: 22px;
+          #${rootId} .codex-usage-hud-background-ambient-shelf {
+            position: fixed;
+            z-index: 8;
             box-sizing: border-box;
-            padding: 0;
-            border: 0;
-            border-radius: 6px;
-            background: transparent;
-            color: var(--codex-usage-hud-text);
-            opacity: .65;
+            display: none;
+            align-items: center;
+            gap: 5px;
+            width: auto;
+            height: 22px;
+            padding: 0 8px;
+            border: 1px solid rgba(197, 184, 255, .24);
+            border-radius: 12px;
+            background: rgba(26, 25, 38, .84);
+            color: #bdb6de;
+            font-size: 10px;
             cursor: pointer;
             pointer-events: auto;
             -webkit-app-region: no-drag;
-            transition: background .16s ease, opacity .16s ease;
           }
-          #${rootId} .codex-usage-hud-background-history-button[hidden] {
+          #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]) {
+            display: inline-flex;
+            animation: codex-usage-hud-background-pop .22s ease .24s both;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-trace {
             display: none;
+            position: fixed;
+            z-index: 9;
+            width: 76px;
+            height: 2px;
+            border-radius: 100%;
+            background: linear-gradient(90deg, transparent, #c5b8ff);
+            pointer-events: none;
           }
-          #${rootId} .codex-usage-hud-background-history-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
-            background: color-mix(in srgb, currentColor 10%, transparent);
-            opacity: 1;
+          #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) {
+            display: block;
+            animation: codex-usage-hud-background-trace 1.6s ease both;
           }
-          #${rootId} .codex-usage-hud-background-history-button-glyph {
-            position: relative;
-            box-sizing: border-box;
-            width: 13px;
-            height: 13px;
-            border: 1.4px solid currentColor;
-            border-radius: 50%;
+          @keyframes codex-usage-hud-background-trace {
+            0% { opacity: 0; transform: translateX(14px) scaleX(.2); }
+            24% { opacity: .85; transform: translateX(0) scaleX(1); }
+            100% { opacity: 0; transform: translateX(-16px) scaleX(.7); }
           }
-          #${rootId} .codex-usage-hud-background-history-button-glyph::after {
-            content: "";
-            position: absolute;
-            top: 2px;
-            left: 4px;
-            width: 3px;
+          #${rootId} .codex-usage-hud-background-ambient-dots {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i {
+            width: 4px;
             height: 4px;
-            border: solid currentColor;
-            border-width: 0 0 1.4px 1.4px;
-            border-radius: 0 0 0 1px;
+            border-radius: 50%;
+            background: #c5b8ff;
           }
-          #${rootId} .codex-usage-hud-background-history-button[data-active="true"] .codex-usage-hud-background-history-button-glyph {
-            animation: codex-usage-hud-background-history-update .65s ease-out;
-          }
-          @keyframes codex-usage-hud-background-history-update {
-            35% { color: var(--codex-usage-hud-info); transform: scale(1.12); }
-          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(2) { opacity: .64; }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(3) { opacity: .35; }
           @keyframes codex-usage-hud-background-pop {
             from { opacity: 0; transform: translateY(6px) scale(.98); }
             to { opacity: 1; transform: translateY(0) scale(1); }
@@ -20940,7 +20952,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             width: 6px;
             height: 6px;
             border-radius: 50%;
-            background: var(--codex-usage-hud-muted);
+            background: #c5b8ff;
+            box-shadow: 0 0 8px rgba(197, 184, 255, .55);
           }
           #${rootId} [data-session-background] button[data-event-id]::before {
             background: #a8f0d2;
@@ -20964,19 +20977,20 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
           }
-          #${rootId} :is(.codex-usage-hud-background-history-button, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
+          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
             outline: 1px solid var(--codex-usage-hud-info);
             outline-offset: -2px;
           }
           @media (prefers-reduced-motion: reduce) {
             #${rootId} .codex-usage-hud-background-notification,
             #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit,
-            #${rootId} .codex-usage-hud-background-history-button,
-            #${rootId} .codex-usage-hud-background-history-button[data-active="true"] .codex-usage-hud-background-history-button-glyph,
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]),
+            #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]),
             #${rootId} .codex-usage-hud-background-popover {
               animation: none;
               transition: none;
             }
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) { display: none; }
           }
           #${rootId} .codex-usage-hud-handle {
             cursor: grab;
@@ -21431,8 +21445,8 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             margin-top: 4px;
             margin-bottom: 0;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-panel-header:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-panel-header[data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto 22px;
           }
           #${rootId} .codex-usage-hud-title {
             min-width: 0;
@@ -28677,22 +28691,16 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         `;
       }
 
-      function requestBackgroundActionsMarkup() {
-        return `
-          <div class="codex-usage-hud-background-actions">
-            ${backgroundUsageNotificationMarkup()}
-            <button type="button" class="codex-usage-hud-background-history-button"
-              data-action="background-usage-open-ambient" data-visible="false"
-              aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
-              title="后台轨迹" aria-label="后台轨迹" hidden>
-              <span class="codex-usage-hud-background-history-button-glyph" aria-hidden="true"></span>
-            </button>
-          </div>
-        `;
-      }
-
       function sessionBackgroundMarkup() {
         return `
+          <button type="button" class="codex-usage-hud-background-ambient-shelf"
+            data-action="background-usage-open-ambient" data-visible="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
+            title="后台轨迹" aria-label="展开后台轨迹" hidden>
+            <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>后台轨迹</span>
+          </button>
+          <div class="codex-usage-hud-background-ambient-trace" data-background-ambient-trace aria-hidden="true"></div>
           <section id="${rootId}-background-ambient" class="codex-usage-hud-background-popover"
             role="dialog" aria-label="后台轨迹" data-background-ambient hidden>
             <header><strong>后台轨迹</strong><span>今日</span></header>
@@ -28729,12 +28737,12 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             ? `<span class="codex-usage-hud-connection-dot" data-field="connectionDot" data-state="ok" title="CDP 连接正常" aria-label="CDP 连接正常" role="img"></span>`
             : "");
         const backgroundNotificationMarkup = name === "request"
-          ? requestBackgroundActionsMarkup()
+          ? backgroundUsageNotificationMarkup()
           : "";
         return `
           <div class="codex-usage-hud-panel ${PANEL[name].className}" data-panel="${name}" data-expanded="false" role="status" aria-live="polite">
             ${resizeEdgesMarkup()}
-            <div class="codex-usage-hud-collapsed" data-has-settings="${name === "top" ? "true" : "false"}" data-has-badge="${name === "request" && composerBadgeEnabled ? "true" : "false"}">
+            <div class="codex-usage-hud-collapsed" data-has-settings="${name === "top" ? "true" : "false"}" data-has-badge="${name === "request" && composerBadgeEnabled ? "true" : "false"}" data-notification-visible="false">
               ${leftControlsMarkup}
               <button class="codex-usage-hud-main" data-action="toggle" data-has-glyph="${glyph ? "true" : "false"}" aria-label="${ariaLabel}">
                 ${glyphMarkup}
@@ -28890,14 +28898,14 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             <div class="codex-usage-hud-request-subhead"><span>轮次流水</span><span>最新在上</span></div>
             <div class="codex-usage-hud-request-list" data-field="requestRows"></div>
             <div class="codex-usage-hud-active-session-candidates" data-field="activeSessionCandidates" hidden></div>
-            <div class="codex-usage-hud-panel-header" data-action="toggle">
+            <div class="codex-usage-hud-panel-header" data-action="toggle" data-notification-visible="false">
               <div class="codex-usage-hud-left-controls">
                 <button class="codex-usage-hud-handle" data-action="move" title="移动" aria-label="移动">⋮⋮</button>
                 <span class="codex-usage-hud-connection-dot" data-field="connectionDot" data-state="ok" title="CDP 连接正常" aria-label="CDP 连接正常" role="img"></span>
               </div>
               <div class="codex-usage-hud-title codex-usage-hud-line" data-action="toggle" data-field="requestLineExpanded"></div>
               <span class="codex-usage-hud-output-speed" data-field="outputSpeed" hidden><span data-field="outputSpeedValue"></span><span class="codex-usage-hud-speed-icon" data-field="outputSpeedIcon" role="img"></span></span>
-              ${requestBackgroundActionsMarkup()}
+              ${backgroundUsageNotificationMarkup()}
             </div>
             ${requestExpandedResizeMarkup()}
           </div>

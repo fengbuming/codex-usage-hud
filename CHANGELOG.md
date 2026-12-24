@@ -7,6 +7,27 @@ and this repository follows Semantic Versioning for release tags.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-24
+
+### Added
+
+- Rebuilt Usage Overview with provider filters, daily cost trends, session
+  rankings, and separate views for identified and unclassified background usage.
+- Show recent background activity above the request HUD and related activity
+  in the current session. Support per-provider model mappings for background
+  tasks and show model-availability errors.
+
+### Fixed
+
+- Attribute background requests to the provider that served them, capture
+  usage from split SSE completion events, and return details when multiple
+  requests arrive together.
+- Preserve the current session and provider when navigating Codex Desktop.
+  Keep session inventory and search results aligned after rescans, support
+  Chinese input composition, and keep a cleared search index empty until rebuilt.
+- Preserve custom prices when loading the official model catalog and use
+  official prices as defaults for new providers.
+
 ## [1.7.1] - 2026-11-30
 
 ### Fixed

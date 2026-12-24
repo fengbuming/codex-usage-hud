@@ -289,11 +289,11 @@ TEXT = r"""
           #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"] {
             grid-template-columns: auto minmax(0, 1fr) auto auto;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-collapsed:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto 22px;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"]:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-collapsed[data-has-badge="true"][data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto auto 22px;
           }
           #${rootId} .${requestClass} .codex-usage-hud-main[data-has-glyph="false"] {
             grid-template-columns: minmax(0, 1fr);
@@ -643,70 +643,61 @@ TEXT = r"""
             15% { opacity: .62; }
             52% { transform: scale(1.16); opacity: 1; }
           }
-          #${rootId} .codex-usage-hud-background-actions {
-            display: flex;
-            align-items: center;
-            grid-column: -2 / -1;
-            gap: 2px;
-          }
-          #${rootId} .codex-usage-hud-background-actions:not(:has([data-visible="true"])) {
-            display: none;
-          }
-          #${rootId} :is(.codex-usage-hud-collapsed, .codex-usage-hud-panel-header):has(> .codex-usage-hud-background-actions > [data-visible="true"])
-            > :is(.codex-usage-hud-token-badge, .codex-usage-hud-output-speed) {
-            min-width: 0;
-            max-width: 100%;
-            overflow: hidden;
-          }
-          #${rootId} .codex-usage-hud-background-history-button {
-            display: inline-grid;
-            place-items: center;
-            width: 22px;
-            height: 22px;
+          #${rootId} .codex-usage-hud-background-ambient-shelf {
+            position: fixed;
+            z-index: 8;
             box-sizing: border-box;
-            padding: 0;
-            border: 0;
-            border-radius: 6px;
-            background: transparent;
-            color: var(--codex-usage-hud-text);
-            opacity: .65;
+            display: none;
+            align-items: center;
+            gap: 5px;
+            width: auto;
+            height: 22px;
+            padding: 0 8px;
+            border: 1px solid rgba(197, 184, 255, .24);
+            border-radius: 12px;
+            background: rgba(26, 25, 38, .84);
+            color: #bdb6de;
+            font-size: 10px;
             cursor: pointer;
             pointer-events: auto;
             -webkit-app-region: no-drag;
-            transition: background .16s ease, opacity .16s ease;
           }
-          #${rootId} .codex-usage-hud-background-history-button[hidden] {
+          #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]) {
+            display: inline-flex;
+            animation: codex-usage-hud-background-pop .22s ease .24s both;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-trace {
             display: none;
+            position: fixed;
+            z-index: 9;
+            width: 76px;
+            height: 2px;
+            border-radius: 100%;
+            background: linear-gradient(90deg, transparent, #c5b8ff);
+            pointer-events: none;
           }
-          #${rootId} .codex-usage-hud-background-history-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
-            background: color-mix(in srgb, currentColor 10%, transparent);
-            opacity: 1;
+          #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) {
+            display: block;
+            animation: codex-usage-hud-background-trace 1.6s ease both;
           }
-          #${rootId} .codex-usage-hud-background-history-button-glyph {
-            position: relative;
-            box-sizing: border-box;
-            width: 13px;
-            height: 13px;
-            border: 1.4px solid currentColor;
-            border-radius: 50%;
+          @keyframes codex-usage-hud-background-trace {
+            0% { opacity: 0; transform: translateX(14px) scaleX(.2); }
+            24% { opacity: .85; transform: translateX(0) scaleX(1); }
+            100% { opacity: 0; transform: translateX(-16px) scaleX(.7); }
           }
-          #${rootId} .codex-usage-hud-background-history-button-glyph::after {
-            content: "";
-            position: absolute;
-            top: 2px;
-            left: 4px;
-            width: 3px;
+          #${rootId} .codex-usage-hud-background-ambient-dots {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i {
+            width: 4px;
             height: 4px;
-            border: solid currentColor;
-            border-width: 0 0 1.4px 1.4px;
-            border-radius: 0 0 0 1px;
+            border-radius: 50%;
+            background: #c5b8ff;
           }
-          #${rootId} .codex-usage-hud-background-history-button[data-active="true"] .codex-usage-hud-background-history-button-glyph {
-            animation: codex-usage-hud-background-history-update .65s ease-out;
-          }
-          @keyframes codex-usage-hud-background-history-update {
-            35% { color: var(--codex-usage-hud-info); transform: scale(1.12); }
-          }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(2) { opacity: .64; }
+          #${rootId} .codex-usage-hud-background-ambient-dots i:nth-child(3) { opacity: .35; }
           @keyframes codex-usage-hud-background-pop {
             from { opacity: 0; transform: translateY(6px) scale(.98); }
             to { opacity: 1; transform: translateY(0) scale(1); }
@@ -778,7 +769,8 @@ TEXT = r"""
             width: 6px;
             height: 6px;
             border-radius: 50%;
-            background: var(--codex-usage-hud-muted);
+            background: #c5b8ff;
+            box-shadow: 0 0 8px rgba(197, 184, 255, .55);
           }
           #${rootId} [data-session-background] button[data-event-id]::before {
             background: #a8f0d2;
@@ -802,19 +794,20 @@ TEXT = r"""
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
           }
-          #${rootId} :is(.codex-usage-hud-background-history-button, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
+          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
             outline: 1px solid var(--codex-usage-hud-info);
             outline-offset: -2px;
           }
           @media (prefers-reduced-motion: reduce) {
             #${rootId} .codex-usage-hud-background-notification,
             #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit,
-            #${rootId} .codex-usage-hud-background-history-button,
-            #${rootId} .codex-usage-hud-background-history-button[data-active="true"] .codex-usage-hud-background-history-button-glyph,
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]),
+            #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]),
             #${rootId} .codex-usage-hud-background-popover {
               animation: none;
               transition: none;
             }
+            #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]) { display: none; }
           }
           #${rootId} .codex-usage-hud-handle {
             cursor: grab;
@@ -1269,8 +1262,8 @@ TEXT = r"""
             margin-top: 4px;
             margin-bottom: 0;
           }
-          #${rootId} .${requestClass} .codex-usage-hud-panel-header:has(> .codex-usage-hud-background-actions > [data-visible="true"]) {
-            grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+          #${rootId} .${requestClass} .codex-usage-hud-panel-header[data-notification-visible="true"] {
+            grid-template-columns: auto minmax(0, 1fr) auto 22px;
           }
           #${rootId} .codex-usage-hud-title {
             min-width: 0;
