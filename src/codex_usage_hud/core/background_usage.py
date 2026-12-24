@@ -855,7 +855,11 @@ class BackgroundUsageStore:
                 """
             )
             connection.execute(
-                "UPDATE metadata SET value=? WHERE key='schema_version'",
+                """
+                INSERT INTO metadata(key, value) VALUES('schema_version', ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                WHERE value<>excluded.value
+                """,
                 (str(BACKGROUND_USAGE_SCHEMA_VERSION),),
             )
 
@@ -1326,7 +1330,10 @@ class BackgroundUsageStore:
         provider_sql = "COALESCE(NULLIF(LOWER(TRIM(o.provider)), ''), NULLIF(LOWER(TRIM(e.provider)), ''), 'unknown')"
         with_providers = bool(scope or provider_key)
         if with_providers:
-            provider_join = "LEFT JOIN background_request_observations o ON o.request_id=r.request_id"
+            provider_join = """
+                LEFT JOIN background_request_observations o
+                  ON r.request_id LIKE 'proxy:%' AND o.request_id=substr(r.request_id, 7)
+            """
         else:
             provider_join = ""
             provider_sql = "NULL"

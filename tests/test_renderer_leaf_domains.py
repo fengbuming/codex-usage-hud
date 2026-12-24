@@ -550,8 +550,9 @@ global.innerWidth = 900;
 global.innerHeight = 700;
 global.document = {activeElement: null};
 const collapsed = {dataset: {}};
+let panelTop = 645;
 const panel = {
-  dataset: {}, getBoundingClientRect: () => ({width:400,height:24,top:645,right:720,bottom:669}),
+  dataset: {}, getBoundingClientRect: () => ({width:400,height:24,top:panelTop,right:720,bottom:panelTop + 24}),
 };
 const makeTrigger = (action) => ({
   hidden: true, style: {}, offsetWidth: 80,
@@ -609,6 +610,13 @@ domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.visible,"true");
 assert.equal(trigger.dataset.active,"true");
 assert.equal(shelf.hidden,false);
+assert.equal(shelf.style.top,"615px");
+panelTop = 30;
+domain.positionSessionBackground(root);
+assert.equal(shelf.style.top,"62px");
+panelTop = 645;
+domain.positionSessionBackground(root);
+assert.equal(shelf.style.top,"615px");
 assert.equal(trace.dataset.pulse,"true");
 assert.equal(ambientPopup.hidden,true);
 assert.equal(popup.hidden,true);

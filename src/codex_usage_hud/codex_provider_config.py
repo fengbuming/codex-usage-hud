@@ -1097,6 +1097,10 @@ def save_provider_configs(
                 mappings = _background_model_mappings(update["background_model_mappings"], strict=True)
                 if mappings and _parse_toml_mapping(section[2], strict=True).get("wire_api", "responses") != "responses":
                     raise ValueError("后台模型映射需要 Responses API。")
+                if mappings:
+                    provider_proxy_relay.require_background_model_mappings(
+                        str(active_gateway.get("endpoint") or "") if active_gateway else "",
+                    )
                 if mappings or "background_model_mappings" in existing_proxy:
                     proxy_options["background_model_mappings"] = mappings
             metadata = updated_proxy_metadata(

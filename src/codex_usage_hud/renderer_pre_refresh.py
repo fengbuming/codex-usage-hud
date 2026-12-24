@@ -457,6 +457,10 @@ class RendererPreRefreshExecutor:
             previous_config,
             current_config,
         )
+        if partial_domains == {"backgroundUsage"}:
+            # The event bus can drain a batch while only one command is taken.
+            # Schedule each response when its own command is executed.
+            inputs.event_refresh_request.request_domains("backgroundUsage", force_fast=True)
         if action in {"providerSetDefault", "providerBindSession", "providerPrepareExit", "providerGatewayToggle", "providerCompatibilityHelp", "developmentReload"}:
             # Deliver the acknowledgement even when concurrent session/file
             # work still requires a full snapshot. Never leave the menu busy

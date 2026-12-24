@@ -555,6 +555,9 @@ class ProviderProxyRelay:
                 _LOGGER.warning("provider_previous_route_warm_failed error=%s", type(exc).__name__)
         return str(metadata["base_url"])
 
+    def require_background_model_mappings(self, gateway_endpoint: str = "") -> None:
+        """An in-process relay already supports background model mappings."""
+
     def _start(self) -> None:
         if self.server is not None:
             return
@@ -1057,6 +1060,22 @@ class DetachedProviderProxyRelay(ProviderProxyRelay):
             endpoint = self._service.route(metadata, config_path)
             self.config_paths.add(config_path)
             return endpoint
+
+    def require_background_model_mappings(self, gateway_endpoint: str = "") -> None:
+        from .provider_proxy_service import ProviderProxyServiceClient
+        from .runtime_paths import runtime_file_path
+
+        legacy_state = self.state_path or runtime_file_path("provider-proxy-service.json")
+        gateway_state = (self.state_path.with_name("gateway-" + self.state_path.name)
+                         if self.state_path else runtime_file_path("provider-gateway-service.json"))
+        port = urlsplit(gateway_endpoint).port if gateway_endpoint else self.port
+        if port == self.port + 1:
+            client = ProviderProxyServiceClient(port, state_path=gateway_state, peer=(self.port, legacy_state))
+        elif port == self.port:
+            client = ProviderProxyServiceClient(port, state_path=legacy_state, peer=(self.port + 1, gateway_state))
+        else:
+            raise RuntimeError("无法确认统一代理监听端口。后台模型映射未保存。")
+        client.ensure(require_background_mappings=True)
 
     def activate(self, config_path: Path) -> None:
         from .provider_gateway import activate_gateway

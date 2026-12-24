@@ -62,7 +62,11 @@ class RendererRuntimeSignals:
         with self._command_lock:
             if not self._commands:
                 return None
-            return self._commands.popleft()
+            command = self._commands.popleft()
+            if self._commands:
+                # One wake may cover a burst of commands, but each tick takes one.
+                self.command_refresh.set()
+            return command
 
     def publish_or_wake(
         self,

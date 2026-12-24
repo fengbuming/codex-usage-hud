@@ -19,6 +19,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from codex_usage_hud.core.background_usage import (
+    BACKGROUND_USAGE_SCHEMA_VERSION,
     BackgroundUsageScanner,
     BackgroundUsageStore,
     _background_source_hint,
@@ -400,6 +401,16 @@ class BackgroundUsageDecoderTests(unittest.TestCase):
 
 
 class BackgroundUsageScannerTests(unittest.TestCase):
+    def test_fresh_store_records_schema_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "audit.sqlite3"
+            BackgroundUsageStore(path)
+            with closing(sqlite3.connect(path)) as connection:
+                version = connection.execute(
+                    "SELECT value FROM metadata WHERE key='schema_version'"
+                ).fetchone()[0]
+            self.assertEqual(version, str(BACKGROUND_USAGE_SCHEMA_VERSION))
+
     def test_explicit_git_task_on_visible_session_is_associated_to_that_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1094,7 +1105,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                     [
                         ("a", BACKGROUND_ID, 1, midnight - 1, "gpt-test", 200, 0.10),
                         ("b", BACKGROUND_ID, 2, midnight + 1, "gpt-test", 300, 0.20),
-                        ("c", BACKGROUND_ID, 3, midnight + 2, "other", 400, 0.30),
+                        ("proxy:c", BACKGROUND_ID, 3, midnight + 2, "other", 400, 0.30),
                         ("d", BACKGROUND_ID, 4, midnight + 3, "gpt-test", 250, None),
                         ("e", UNKNOWN_ID, 5, midnight + 1, "gpt-test", 500, None),
                     ],
