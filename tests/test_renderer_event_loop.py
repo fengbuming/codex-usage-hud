@@ -23,7 +23,8 @@ from codex_usage_hud.renderer_event_loop import (
     reduce_events,
     snapshot_refresh_decision,
 )
-from codex_usage_hud import renderer_event_loop
+from codex_usage_hud import renderer_event_loop, runtime_policies, runtime_settings
+from codex_usage_hud.config import UserConfig
 from codex_usage_hud.renderer_event_normalization import (
     NormalizedEventBatch,
     event_bus_timestamp,
@@ -2145,6 +2146,69 @@ def test_refresh_executor_applies_partial_domain_and_clears_matching_response() 
     assert state.failures == 0
     reset_retry.assert_called_once_with()
     connection_success.assert_called_once_with()
+
+
+def test_background_detail_completes_after_query_and_detail_arrive_in_one_wake() -> None:
+    signals = runtime_policies.RendererRuntimeSignals()
+    bus = RuntimeEventBus()
+    bus.subscribe(signals.wake_for_runtime_event)
+    snapshot = ParsedSession()
+    state = RendererLoopState(
+        latest_snapshot=snapshot,
+        latest_budget_window_keys=("day-1", "week-1"),
+        latest_update_state={"phase": "idle"},
+    )
+    sampler = RendererTickSampler(state, replace(
+        _sampler_ports(
+            event_bus=bus, update_state={"phase": "idle"},
+            bridge_wake_event=signals.command_refresh,
+        ),
+        take_command=signals.take_command,
+    ))
+    config = UserConfig.defaults()
+    pre_refresh = RendererPreRefreshExecutor(state, _pre_refresh_ports(
+        current_config=lambda: config,
+        execute_command=lambda command: runtime_settings.background_usage_response_status(
+            str(command["id"]), str(command["id"]), event_id="event-1",
+        ),
+        partial_domains_for_command=lambda command, before, after: (
+            runtime_settings.partial_domains_for_command(
+                command, previous_config=before, current_config=after,
+            )
+        ),
+    ))
+    send = MagicMock(return_value=True)
+    refresh = RendererRefreshExecutor(state, replace(
+        _refresh_ports(fresh=snapshot),
+        build_domain_payload=lambda current, inputs: payload_from_snapshot(
+            current, settings_command_status=state.settings_command_status,
+        ).to_domain_json(*sorted(inputs.event_refresh_request.domains)),
+        push_domain_payload=send,
+    ))
+    for action, request_id in [
+        ("backgroundUsageQuery", "query"), ("backgroundUsageDetail", "detail"),
+    ]:
+        command = {"action": action, "id": request_id}
+        signals.enqueue_command(command)
+        bus.publish("settings_command_received", source="test", context=command)
+
+    first = sampler.sample()
+    assert len(first.runtime_events) == 2
+    pre_refresh.apply_settings_command(first)
+    assert refresh.apply_domains(first)
+    assert signals.command_refresh.is_set()
+
+    second = sampler.sample()
+    assert not second.runtime_events
+    pre_refresh.apply_settings_command(second)
+    assert second.event_refresh_request.domains == {"backgroundUsage"}
+    assert not second.event_refresh_request.snapshot
+    assert refresh.apply_domains(second)
+    assert not signals.command_refresh.is_set()
+    assert [
+        call.args[0]["settingsCommandStatus"]["backgroundUsageResponse"]["requestId"]
+        for call in send.call_args_list
+    ] == ["query", "detail"]
 
 
 def _session_index_settings_domain(

@@ -549,19 +549,17 @@ const humanizeTokens = String;
 global.innerWidth = 900;
 global.innerHeight = 700;
 global.document = {activeElement: null};
-const collapsed = {dataset: {}};
 const panel = {
   dataset: {}, getBoundingClientRect: () => ({width:400,height:24,top:645,right:720,bottom:669}),
 };
 const makeTrigger = (action) => ({
-  hidden: true, style: {}, offsetWidth: 80,
+  hidden: true, hasLayout: true,
   attributes: {}, dataset: {},
   closest(selector) {
     if (selector === '[data-panel="request"]') return panel;
-    if (selector === '.codex-usage-hud-collapsed') return collapsed;
     return selector.includes(action) ? this : null;
   },
-  getClientRects: () => [1],
+  getClientRects() { return this.hasLayout ? [1] : []; },
   getBoundingClientRect: () => ({width:80,height:22,top:615,right:708,bottom:637}),
   contains: () => false,
   setAttribute: function(key, value) { this.attributes[key] = value; },
@@ -571,9 +569,10 @@ const linkedAction = "background-usage-open-notification";
 const ambientAction = "background-usage-open-ambient";
 const trigger = makeTrigger(linkedAction);
 trigger.dataset.action = linkedAction;
-const shelf = makeTrigger(ambientAction);
-shelf.dataset.action = ambientAction;
-const trace = {hidden: true, dataset: {}, style: {}};
+const history = makeTrigger(ambientAction);
+history.dataset.action = ambientAction;
+const expandedHistory = makeTrigger(ambientAction);
+expandedHistory.hasLayout = false;
 const row = {focus() { document.activeElement = this; }};
 const body = {innerHTML:"",querySelectorAll: () => [], querySelector: () => row};
 const ambientBody = {innerHTML:"",querySelectorAll: () => [], querySelector: () => row};
@@ -584,14 +583,12 @@ const makePopup = (selector, contents) => ({
 const popup = makePopup("[data-session-background-body]", body);
 const ambientPopup = makePopup("[data-background-ambient-body]", ambientBody);
 const nodes = {
-  '[data-action="background-usage-open-ambient"]': shelf,
   "[data-background-ambient]": ambientPopup, "[data-session-background]": popup,
-  "[data-background-ambient-trace]": trace, '[data-panel="request"]': panel,
 };
 const root = {
   dataset: {hudReady: "true"}, contains: () => true,
   querySelector: key => nodes[key] || null,
-  querySelectorAll: key => [key.includes(linkedAction) ? trigger : shelf],
+  querySelectorAll: key => key.includes(linkedAction) ? [trigger] : [history, expandedHistory],
 };
 const record = {
   eventId:"event-1", featureLabel:"任务标题与描述", models:["gpt-test"],
@@ -608,8 +605,10 @@ const domain = createBackgroundUsageDomain(ctx, {});
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.visible,"true");
 assert.equal(trigger.dataset.active,"true");
-assert.equal(shelf.hidden,false);
-assert.equal(trace.dataset.pulse,"true");
+assert.equal(history.hidden,false);
+assert.equal(expandedHistory.hidden,false);
+assert.equal(history.dataset.active,"true");
+assert.notEqual(expandedHistory.dataset.active,"true");
 assert.equal(ambientPopup.hidden,true);
 assert.equal(popup.hidden,true);
 
@@ -628,7 +627,7 @@ pending();
 assert.equal(popup.hidden,true);
 assert.equal(sent.length,0);
 
-trace.dataset.pulse = "false";
+history.dataset.active = "false";
 trigger.dataset.active = "false";
 const notice = payload.backgroundUsageNotification;
 notice.count = 0;
@@ -636,8 +635,8 @@ notice.records = [{...record,unread:false}];
 notice.ambientRecords = notice.ambientRecords.map(row => ({...row,unread:false}));
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.active,"false");
-assert.equal(trace.dataset.pulse,"false");
-assert.equal(shelf.hidden,false);
+assert.equal(history.dataset.active,"false");
+assert.equal(history.hidden,false);
 domain.toggleSessionBackground(root,trigger);
 domain.openSessionBackgroundRecord(root,"event-2");
 assert.equal(sent.length,0);
@@ -645,9 +644,16 @@ payload = {...payload,sessionId:"session-b"};
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.visible,"false");
 assert.equal(popup.hidden,true);
-assert.equal(shelf.hidden,false);
+assert.equal(history.hidden,false);
 
-domain.toggleAmbientBackground(root,shelf);
+domain.toggleAmbientBackground(root,history);
+assert.equal(ambientPopup.hidden,false);
+assert.equal(ambientPopup.style.top,"387px");
+history.hasLayout = false;
+expandedHistory.hasLayout = true;
+domain.positionSessionBackground(root);
+assert.equal(ambientPopup.hidden,true);
+domain.toggleAmbientBackground(root,expandedHistory);
 assert.equal(ambientPopup.hidden,false);
 assert.equal(document.activeElement,row);
 assert.match(ambientBody.innerHTML,/独立任务/);
@@ -659,7 +665,11 @@ assert.equal(sent.length,0);
 domain.openAmbientBackgroundRecord(root,"event-2");
 assert.deepEqual(sent,[{action:"openBackgroundUsage",eventId:"event-2"}]);
 assert.equal(ambientPopup.hidden,true);
-assert.equal(shelf.hidden,false);
+assert.equal(expandedHistory.hidden,false);
+notice.ambientRecords = [];
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(history.hidden,true);
+assert.equal(expandedHistory.hidden,true);
 """
     completed = subprocess.run(
         ["node", "--input-type=commonjs"],

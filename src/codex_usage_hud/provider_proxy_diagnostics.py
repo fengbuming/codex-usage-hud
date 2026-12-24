@@ -13,6 +13,8 @@ HUD_REQUEST_HEADER = "X-Codex-Hud-Request-Id"
 _ID_HEADERS = ("x-request-id", "request-id", "x-req-id", "req-id", "reqid", "x-correlation-id", "x-amzn-requestid")
 _ID_KEYS = ("request_id", "requestId", "reqId", "req_id")
 _CHUNK = 65536
+_MAX_SSE_OBSERVATION = 2 * 1024 * 1024
+_SSE_BOUNDARY = re.compile(rb"\r?\n\r?\n")
 _LOGGER = logging.getLogger(__name__)
 _MODEL_AVAILABILITY_CODES = {
     "model_not_found", "model_not_available", "model_unavailable",
@@ -167,7 +169,8 @@ def model_availability_error(payload, model: str) -> bool:
     ))
 
 
-def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers, on_error=None, on_completed=None) -> bytes:
+def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers, on_error=None, on_completed=None,
+                       *, passthrough: bool = False) -> bytes:
     lines = frame.splitlines()
     data = b"\n".join(line[5:].lstrip(b" ") for line in lines if line.startswith(b"data:"))
     try:
@@ -179,6 +182,8 @@ def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers,
     event = next((line[6:].strip() for line in lines if line.startswith(b"event:")), b"")
     if on_completed and (payload.get("type") == "response.completed" or event == b"response.completed"):
         on_completed(payload.get("response"))
+    if passthrough:
+        return frame
     if payload.get("type") not in {"error", "response.failed"} and event not in {b"error", b"response.failed"}:
         return frame
     message = payload.get("error")
@@ -202,7 +207,7 @@ def annotate_sse_frame(frame: bytes, route: dict, hud_id: str, response_headers,
 
 
 class SseDiagnostics:
-    """Buffer at most one small SSE event; leave large events untouched."""
+    """Forward large SSE events unchanged while capturing bounded usage data."""
 
     def __init__(self, route, hud_id, headers, on_error=None, on_completed=None):
         self.route, self.hud_id, self.headers = route, hud_id, headers
@@ -210,20 +215,41 @@ class SseDiagnostics:
         self.on_completed = on_completed
         self.pending = bytearray()
         self.passthrough = False
+        self.observation = bytearray() if on_completed else None
+
+    def _capture(self, chunk: bytes) -> None:
+        if self.observation is None:
+            return
+        if len(self.observation) + len(chunk) > _MAX_SSE_OBSERVATION:
+            self.observation = None
+        else:
+            self.observation.extend(chunk)
 
     def feed(self, data: bytes) -> bytes:
         self.pending.extend(data)
         result = bytearray()
-        while match := re.search(rb"\r?\n\r?\n", self.pending):
+        while match := _SSE_BOUNDARY.search(self.pending):
             end = match.end()
             frame = bytes(self.pending[:end])
             del self.pending[:end]
-            result.extend(frame if self.passthrough else annotate_sse_frame(
-                frame, self.route, self.hud_id, self.headers, self.on_error, self.on_completed,
-            ))
+            if self.passthrough:
+                result.extend(frame)
+                self._capture(frame)
+                if self.observation:
+                    annotate_sse_frame(bytes(self.observation), self.route, self.hud_id,
+                                       self.headers, on_completed=self.on_completed, passthrough=True)
+            elif len(frame) <= _MAX_SSE_OBSERVATION:
+                result.extend(annotate_sse_frame(
+                    frame, self.route, self.hud_id, self.headers, self.on_error, self.on_completed,
+                ))
+            else:
+                result.extend(frame)
             self.passthrough = False
+            self.observation = bytearray() if self.on_completed else None
         if len(self.pending) > _CHUNK:
-            result.extend(self.pending[:-3])
+            chunk = self.pending[:-3]
+            result.extend(chunk)
+            self._capture(chunk)
             del self.pending[:-3]
             self.passthrough = True
         return bytes(result)

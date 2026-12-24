@@ -25,6 +25,15 @@ CONTROL_PATH = "/__codex_hud_proxy__/"
 CONTROL_HEADER = "X-Codex-Hud-Proxy-Control"
 PROTOCOL_VERSION = 4
 FAST_REQUESTS_PROTOCOL_VERSION = 4
+_BACKGROUND_MAPPINGS_SUPPORT = "backgroundModelMappingsSupported"
+
+
+class _UnsupportedBackgroundMappings(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__(
+            "当前常驻代理不支持后台模型映射，配置未保存。"
+            "请等进行中的请求结束，重启电脑以加载新代理后再试。"
+        )
 
 # A HUD launched from the Windows desktop can itself be placed in a
 # kill-on-close Job Object.  The provider relay is deliberately a separate
@@ -147,16 +156,21 @@ class ProviderProxyServiceClient:
         finally:
             connection.close()
 
-    def ensure(self, *, minimum_version: int = 1) -> None:
+    def ensure(self, *, minimum_version: int = 1, require_background_mappings: bool = False) -> None:
         with self._lock:
             self.state = _read_state(self.state_path, self.port)
             version = 0
             if self.state:
                 try:
-                    version = self._call("health").get("version", 0)
+                    health = self._call("health")
+                    version = health.get("version", 0)
                     if minimum_version <= version <= PROTOCOL_VERSION:
+                        if require_background_mappings and health.get(_BACKGROUND_MAPPINGS_SUPPORT) is not True:
+                            raise _UnsupportedBackgroundMappings()
                         self._subscribe()
                         return
+                except _UnsupportedBackgroundMappings:
+                    raise
                 except (OSError, ValueError, RuntimeError, http.client.HTTPException):
                     pass
             # An unknown listener may be an old HUD or another application.
@@ -179,9 +193,15 @@ class ProviderProxyServiceClient:
                 peer.state = _read_state(peer_path, peer_port)
                 if peer.state:
                     try:
-                        if peer._call("health").get("version", 0) == PROTOCOL_VERSION:
+                        health = peer._call("health")
+                        if health.get("version") == PROTOCOL_VERSION and (
+                            not require_background_mappings or health.get(_BACKGROUND_MAPPINGS_SUPPORT) is True
+                        ):
                             peer._call("listen", {"port": self.port, "state_path": str(self.state_path.resolve())})
-                            if self._call("health").get("version") == PROTOCOL_VERSION:
+                            health = self._call("health")
+                            if health.get("version") == PROTOCOL_VERSION and (
+                                not require_background_mappings or health.get(_BACKGROUND_MAPPINGS_SUPPORT) is True
+                            ):
                                 self._subscribe()
                                 return
                     except (OSError, ValueError, RuntimeError, http.client.HTTPException):
@@ -190,7 +210,10 @@ class ProviderProxyServiceClient:
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 try:
-                    if self._call("health").get("version") == PROTOCOL_VERSION:
+                    health = self._call("health")
+                    if health.get("version") == PROTOCOL_VERSION and (
+                        not require_background_mappings or health.get(_BACKGROUND_MAPPINGS_SUPPORT) is True
+                    ):
                         self._subscribe()
                         return
                 except (OSError, ValueError, RuntimeError, http.client.HTTPException):
@@ -372,6 +395,7 @@ def _start_helper(state_path: Path, port: int, *, wait_for_port: float = 0, grou
                         action = self.path[len(CONTROL_PATH):]
                         if action == "health":
                             result = {"version": PROTOCOL_VERSION, "pid": os.getpid(), **relay.reload_manager.health()}
+                            result[_BACKGROUND_MAPPINGS_SUPPORT] = True
                             if group is not None:
                                 result["idleRestartSupported"] = True
                         elif action == "restart-idle" and group is not None:

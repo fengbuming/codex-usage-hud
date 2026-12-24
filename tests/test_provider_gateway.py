@@ -66,8 +66,9 @@ def headers(thread_id):
     return {"x-codex-turn-metadata": json.dumps({"thread_id": thread_id})}
 
 
-def test_background_model_mappings_follow_gateway_provider_and_round_trip(active):
+def test_background_model_mappings_follow_gateway_provider_and_round_trip(active, monkeypatch):
     path, relay, _ = active
+    monkeypatch.setattr(config, "provider_proxy_relay", relay)
     mappings = {"gpt-6-luna": "alpha-luna"}
     config.save_provider_configs({
         "provider_id": "alpha", "base_url": "https://alpha.example/v1",

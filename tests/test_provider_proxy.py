@@ -932,6 +932,89 @@ def test_save_and_remove_background_mapping_preserves_committed_route(relay, tmp
     assert proxy_metadata(definition.section_text)["previous_routes"][-1]["background_model_mappings"] == mappings
 
 
+@pytest.mark.parametrize("gateway", [False, True], ids=["legacy-route", "gateway"])
+def test_mapping_save_requires_capability_without_stopping_v171_helper(tmp_path, monkeypatch, gateway):
+    from codex_usage_hud import provider_gateway, provider_proxy_service
+
+    path = tmp_path / "config.toml"
+    base = "https://demo.example/v1"
+    original = (
+        'model_provider = "demo"\n[model_providers.demo]\n'
+        f'base_url = "{base}"\nwire_api = "responses"\nenv_key = "DEMO_KEY"\n'
+    )
+    path.write_text(original, encoding="utf-8")
+    expected_port = 57324 if gateway else 57323
+    endpoint = f"http://127.0.0.1:{expected_port}/codex_hud/v1" if gateway else ""
+    monkeypatch.setattr(provider_gateway, "gateway_info",
+                        lambda _path: {"endpoint": endpoint, "token": "test-only"} if gateway else {})
+    monkeypatch.setattr(config, "provider_proxy_relay", DetachedProviderProxyRelay(
+        state_path=tmp_path / "relay.json",
+    ))
+    monkeypatch.setattr(config, "_user_environment_value", lambda _name: "test-only")
+    monkeypatch.setattr(provider_proxy_service, "_read_state",
+                        lambda *_: {"version": 4, "control_token": "test-only"})
+    calls = []
+
+    def control(client, action, payload=None):
+        calls.append((client.port, action))
+        assert action == "health"
+        return {"version": 4}
+
+    monkeypatch.setattr(provider_proxy_service.ProviderProxyServiceClient, "_call", control)
+    monkeypatch.setattr(provider_proxy_service, "launch_helper", lambda *_a, **_kw: pytest.fail("old relay replaced"))
+    with pytest.raises(RuntimeError, match="不支持后台模型映射"):
+        config.save_provider_configs({
+            "provider_id": "demo", "base_url": base, "env_key": "DEMO_KEY",
+            "background_model_mappings": {"gpt-6-luna": "other-luna"},
+        }, config_path=path)
+    assert calls == [(expected_port, "health")]
+    assert path.read_text(encoding="utf-8") == original
+
+    if gateway:
+        def upgraded_control(client, action, payload=None):
+            calls.append((client.port, action))
+            assert action == "health"
+            return {"version": 4, "backgroundModelMappingsSupported": True}
+
+        monkeypatch.setattr(provider_proxy_service.ProviderProxyServiceClient, "_call", upgraded_control)
+        mappings = {"gpt-6-luna": "other-luna"}
+        config.save_provider_configs({
+            "provider_id": "demo", "base_url": base, "env_key": "DEMO_KEY",
+            "background_model_mappings": mappings,
+        }, config_path=path)
+        assert config.read_provider_definitions(path)["demo"].background_model_mappings == mappings
+
+
+@pytest.mark.parametrize("chunk_size", [16384, 65536])
+def test_large_sse_completion_is_observed_independent_of_chunking(chunk_size):
+    from codex_usage_hud.provider_proxy_diagnostics import SseDiagnostics
+
+    completed = []
+    parser = SseDiagnostics({}, "hud-test", {}, on_completed=completed.append)
+    response = {"output": [{"text": "x" * 150000}], "usage": {"input_tokens": 12, "output_tokens": 5}}
+    frame = b"event: response.completed\r\ndata: " + json.dumps({
+        "type": "response.completed", "response": response,
+    }).encode() + b"\r\n\r\n"
+    following = b'data: {"type":"response.completed","response":{"id":"next"}}\n\n'
+    stream = frame + following
+    forwarded = b"".join(parser.feed(stream[i:i + chunk_size]) for i in range(0, len(stream), chunk_size))
+    assert forwarded + parser.finish() == stream
+    assert completed == [response, {"id": "next"}]
+
+
+def test_sse_observation_limit_does_not_drop_the_next_response(monkeypatch):
+    from codex_usage_hud import provider_proxy_diagnostics as diagnostics
+
+    monkeypatch.setattr(diagnostics, "_MAX_SSE_OBSERVATION", 96 * 1024)
+    completed = []
+    parser = diagnostics.SseDiagnostics({}, "hud-test", {}, on_completed=completed.append)
+    oversized = b'data: {"type":"response.completed","response":{"text":"' + b"x" * 120000 + b'"}}\n\n'
+    following = b'data: {"type":"response.completed","response":{"id":"next"}}\n\n'
+    assert parser.feed(oversized[:70000]) == oversized[:69997]
+    assert parser.feed(oversized[70000:] + following) + parser.finish() == oversized[69997:] + following
+    assert completed == [{"id": "next"}]
+
+
 def test_websocket_handshake_and_bidirectional_frames(relay, upstream, tmp_path):
     server = upstream[0]
     endpoint = urlsplit(relay.route({"base_url": f"http://127.0.0.1:{server.server_port}/v1",

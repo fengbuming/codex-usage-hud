@@ -931,7 +931,7 @@ class RendererHudPayloadTests(unittest.TestCase):
                 '<div class="codex-usage-hud-request-list" data-field="requestRows"></div>'
             ),
             renderer_hud.RENDERER_HUD_SCRIPT.index(
-                '<div class="codex-usage-hud-panel-header" data-action="toggle" data-notification-visible="false">',
+                '<div class="codex-usage-hud-panel-header" data-action="toggle">',
                 renderer_hud.RENDERER_HUD_SCRIPT.index("function requestExpandedMarkup()"),
             ),
         )

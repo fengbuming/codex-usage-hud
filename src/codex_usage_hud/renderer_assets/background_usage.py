@@ -154,10 +154,6 @@ TEXT = r"""
             button.dataset.active = "true";
           }
           button.dataset.signature = signature;
-          const collapsed = button.closest(".codex-usage-hud-collapsed");
-          const header = button.closest(".codex-usage-hud-panel-header");
-          if (collapsed) collapsed.dataset.notificationVisible = String(visible);
-          if (header) header.dataset.notificationVisible = String(visible);
           button.setAttribute("aria-hidden", String(!visible));
           button.setAttribute("aria-expanded", String(sessionBackground?.anchor === button));
           button.tabIndex = visible ? 0 : -1;
@@ -206,20 +202,22 @@ TEXT = r"""
 
       function renderAmbientBackground(root, payload) {
         if (payload?.cachedPreview) return;
-        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
         const popup = root.querySelector("[data-background-ambient]");
-        if (!shelf || !popup) return;
+        if (!popup) return;
         const records = ambientBackgroundRecords(payload);
         ambientRecords = records;
         const visible = records.length > 0;
         const signature = backgroundRecordsSignature(records);
-        const previousSignature = shelf.dataset.signature || "";
-        shelf.dataset.visible = String(visible);
-        const trace = root.querySelector("[data-background-ambient-trace]");
-        shelf.dataset.signature = signature;
+        for (const button of root.querySelectorAll('[data-action="background-usage-open-ambient"]')) {
+          button.hidden = !visible;
+          button.dataset.visible = String(visible);
+          if (!visible) button.dataset.active = "false";
+          if (visible && button.dataset.signature !== signature && !document.hidden && button.getClientRects().length) {
+            button.dataset.active = "true";
+          }
+          button.dataset.signature = signature;
+        }
         if (!visible) {
-          shelf.hidden = true;
-          if (trace) trace.dataset.pulse = "false";
           closeAmbientBackground(root);
           return;
         }
@@ -234,37 +232,20 @@ TEXT = r"""
               .find((button) => button.dataset.eventId === focusId)?.focus({ preventScroll: true });
           }
         }
-        if (signature !== previousSignature || ambientBackground) positionAmbientBackground(root);
-        if (signature !== previousSignature && !document.hidden && trace && !trace.hidden) {
-          trace.dataset.pulse = "true";
-        }
+        positionAmbientBackground(root);
       }
 
       function positionAmbientBackground(root) {
-        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
-        if (shelf?.dataset.visible !== "true") return;
-        const panel = root.querySelector('[data-panel="request"]');
-        const bounds = panel?.getBoundingClientRect();
-        const trace = root.querySelector("[data-background-ambient-trace]");
-        const available = bounds?.width > 0 && bounds?.height > 0
-          && panel.dataset.awaitingChrome !== "true" && root.dataset.hudReady !== "false";
-        shelf.hidden = !available;
-        if (trace) trace.hidden = !available;
-        if (!available) {
-          if (trace) trace.dataset.pulse = "false";
+        if (!ambientBackground) return;
+        const { anchor } = ambientBackground;
+        const panel = anchor.closest('[data-panel="request"]');
+        const popup = root.querySelector("[data-background-ambient]");
+        if (!popup || !anchor.getClientRects().length ||
+          panel?.dataset.awaitingChrome === "true" || root.dataset.hudReady === "false") {
           closeAmbientBackground(root);
           return;
         }
-        const top = bounds.top >= 42 ? bounds.top - 30 : Math.max(8, Math.min(innerHeight - 30, bounds.bottom + 8));
-        shelf.style.left = `${Math.max(8, Math.min(bounds.right - shelf.offsetWidth - 12, innerWidth - shelf.offsetWidth - 8))}px`;
-        shelf.style.top = `${top}px`;
-        if (trace) {
-          trace.style.left = `${Math.max(8, Math.min(bounds.right - 94, innerWidth - 96))}px`;
-          trace.style.top = `${top - 2}px`;
-        }
-        if (!ambientBackground) return;
-        const popup = root.querySelector("[data-background-ambient]");
-        if (popup) positionBackgroundPopup(popup, shelf.getBoundingClientRect());
+        positionBackgroundPopup(popup, anchor.getBoundingClientRect());
       }
 
       function closeAmbientBackground(root, restoreFocus = false) {
@@ -1635,9 +1616,9 @@ TEXT = r"""
       ctx.lifecycle.listen("background_usage_git", document, "pointerdown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_git", document, "keydown", connectGitMutationCache, true);
       ctx.lifecycle.listen("background_usage_ambient", document, "animationend", (event) => {
-        if (event.animationName === "codex-usage-hud-background-trace") {
-          const trace = event.target?.closest?.(`#${rootId} [data-background-ambient-trace]`);
-          if (trace) trace.dataset.pulse = "false";
+        if (event.animationName === "codex-usage-hud-background-history-update") {
+          const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-ambient"]`);
+          if (button) button.dataset.active = "false";
         }
         if (event.animationName === "codex-usage-hud-background-breathe") {
           const button = event.target?.closest?.(`#${rootId} [data-action="background-usage-open-notification"]`);
@@ -1648,11 +1629,9 @@ TEXT = r"""
         if (!document.hidden) return;
         cancelBackgroundHover();
         const root = document.getElementById(rootId);
-        root?.querySelectorAll('[data-active="true"][data-action="background-usage-open-notification"]').forEach((button) => {
+        root?.querySelectorAll('[data-active="true"]:is([data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"])').forEach((button) => {
           button.dataset.active = "false";
         });
-        const trace = root?.querySelector("[data-background-ambient-trace]");
-        if (trace) trace.dataset.pulse = "false";
         if (root && sessionBackground?.preview) closeSessionBackground(root);
         if (root && ambientBackground?.preview) closeAmbientBackground(root);
       });
