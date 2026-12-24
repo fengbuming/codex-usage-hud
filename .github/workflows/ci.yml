@@ -1,11 +1,7 @@
 name: CI
 
-# Informational cross-platform test run.
-#
-# This workflow runs deterministic code-level coverage on every supported
-# platform. The large legacy UI lifecycle module requires a real interactive
-# Codex Desktop window and is exercised by the dedicated smoke workflow/local
-# desktop validation instead of being run against headless hosted runners.
+# Deterministic compatibility checks for the merge gate.
+# Interactive Codex Desktop coverage is handled separately.
 
 on:
   pull_request:
@@ -102,8 +98,6 @@ jobs:
             python-version: "3.12"
           - os: windows-latest
             python-version: "3.11"
-          - os: macos-latest
-            python-version: "3.11"
 
     steps:
       - name: Check out repository
@@ -160,3 +154,47 @@ jobs:
       - name: Run Windows window-tracker tests
         if: runner.os == 'Windows'
         run: python -m pytest -q tests/test_window_tracker.py
+
+  macos:
+    needs: preflight
+    name: macOS compatibility
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install core dependencies
+        run: python -m pip install pytest -e .
+      - name: Run focused macOS compatibility tests
+        run: >-
+          python -m pytest -q
+          tests/test_platforms.py
+          tests/test_runtime_paths.py
+          tests/test_file_watcher.py
+          tests/test_settings_bridge.py
+          tests/test_renderer_assets.py
+          tests/test_renderer_session_cleanup_selection.py
+          tests/test_architecture.py::test_cli_facade_import_does_not_eagerly_load_qt_hud
+          tests/test_ui.py::DaemonLifecycleTests::test_launch_codex_app_debugger_uses_macos_open_args
+
+  merge-gate:
+    name: HUD CI gate
+    if: ${{ always() && !inputs.qt_regression }}
+    needs: [preflight, test, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PREFLIGHT: ${{ needs.preflight.result }}
+      PLATFORM_TESTS: ${{ needs.test.result }}
+      MACOS: ${{ needs.macos.result }}
+    steps:
+      - name: Require all compatibility checks to pass
+        run: |
+          printf 'Shared regression: %s\nWindows/Linux: %s\nmacOS: %s\n' "$PREFLIGHT" "$PLATFORM_TESTS" "$MACOS"
+          test "$PREFLIGHT" = success && test "$PLATFORM_TESTS" = success && test "$MACOS" = success

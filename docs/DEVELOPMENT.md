@@ -64,36 +64,18 @@ failure instead of making you wait for the complete suite:
 python tools/run_validation.py
 ```
 
-Install the push gate once per clone using the Python environment that has
-pytest and the project dependencies installed:
-
-```powershell
-python tools/install_git_hooks.py
-```
-
-`git push` exports each outgoing tip into a temporary directory and runs the
-same shared validation there. Only committed files are checked; dirty or
-untracked files cannot hide a missing fix. Failed checks block the push and
-the temporary directory is removed. This local gate does not replace the
-Linux/Windows/macOS CI matrix. It never updates Renderer contracts for you:
-review the bundle change, run `python tools/update_renderer_contract.py --update`,
-and commit both derived files before pushing.
-
 Add feature-specific tests without dropping the shared baseline:
 
 ```powershell
 python tools/run_validation.py tests/test_renderer_application_menu.py
 ```
 
-To check an existing commit without pushing, run
-`python tools/check_push.py --revision HEAD`. Deleting a remote ref runs no tests.
-The installer preserves custom hook setups and reports a conflict instead of
-replacing them. Re-run it after changing your Python environment.
-
-CI first runs this shared gate, then starts the platform matrix. Real Qt
-helper tests carry `qt_ui` and run in a separate interpreter with the offscreen
-plugin, keeping their native lifecycle and shutdown diagnostics separate from
-portable tests. They are still required; the split does not discard failures.
+The PR check `HUD CI gate` requires shared regression checks, the
+Windows/Linux matrix, and focused macOS compatibility tests to pass. Native
+Qt tests on Windows and Linux run separately with the offscreen plugin.
+Use the manual `macOS Smoke` workflow for optional macOS desktop-overlay
+coverage. For Renderer changes, review the bundle change and run
+`python tools/update_renderer_contract.py --update` before committing.
 
 CI's native Qt version is pinned in `.github/requirements-ci.txt`. PySide6
 6.12.0 passed assertions but aborted at interpreter shutdown on Linux Python

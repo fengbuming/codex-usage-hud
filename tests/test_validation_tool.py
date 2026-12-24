@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import sys
 
-from tools.run_validation import DEFAULT_FOCUSED_TESTS, build_phases, main
+from tools.run_validation import DEFAULT_FOCUSED_TESTS, ROOT, build_phases, main
+
+
+def test_default_validation_paths_exist() -> None:
+    missing = [node for node in DEFAULT_FOCUSED_TESTS if not (ROOT / node.split("::", 1)[0]).is_file()]
+    assert not missing, missing
 
 
 def test_validation_defaults_to_fast_focused_closeout() -> None:
