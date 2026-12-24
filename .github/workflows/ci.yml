@@ -157,7 +157,9 @@ jobs:
   macos:
     needs: preflight
     name: macOS compatibility
-    runs-on: macos-latest
+    # Use the Intel pool for the portable checks. ARM coverage can be run
+    # manually via macOS Smoke when hosted capacity is available.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

@@ -2,9 +2,10 @@
 
 ## Current Path
 
-The required `HUD CI gate` includes a focused GitHub Actions `macos-latest`
+The required `HUD CI gate` includes a focused GitHub Actions `macos-15-intel`
 job for Renderer, platform paths, file watching, settings and session logic.
-The broader smoke workflow is available for optional desktop-overlay checks:
+The broader smoke workflow uses `macos-latest` for optional Apple Silicon and
+desktop-overlay checks:
 
 - Workflow: `.github/workflows/macos-smoke.yml`
 - Trigger: `workflow_dispatch`
