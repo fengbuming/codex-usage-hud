@@ -73,6 +73,8 @@ python tools/run_validation.py tests/test_renderer_application_menu.py
 The PR check `HUD CI gate` requires shared regression checks, the
 Windows/Linux matrix, and focused macOS compatibility tests to pass. Native
 Qt tests on Windows and Linux run separately with the offscreen plugin.
+GitHub requires this gate against the latest `main` before merging.
+The same matrix is also available by manual dispatch.
 Use the manual `macOS Smoke` workflow for optional macOS desktop-overlay
 coverage. For Renderer changes, review the bundle change and run
 `python tools/update_renderer_contract.py --update` before committing.
