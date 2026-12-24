@@ -385,6 +385,10 @@ class SessionCleanupWorker:
         revision = str(snapshot.get("revision") or "").strip()
         if not revision:
             return None
+        # The scheduled snapshot replaces the caller's snapshot. Preserve
+        # inventory for scans and mutations so their new opaque IDs reach the
+        # renderer together with the matching revision.
+        include_sessions = "sessions" in snapshot
 
         # The progressive warm job is the canonical owner of the resident
         # search index in Renderer mode for full inventory updates. File-change
@@ -405,7 +409,7 @@ class SessionCleanupWorker:
             # The feature switch applies to both full-scan and file-change
             # paths. Do not let the compatibility worker build a changed-file
             # delta while automatic indexing is disabled.
-            return manager.snapshot(include_sessions=False)
+            return manager.snapshot(include_sessions=include_sessions)
         if (
             not changed_paths
             and isinstance(warm_status, Mapping)
@@ -422,14 +426,14 @@ class SessionCleanupWorker:
                             # A concurrent clear/close can reject the start;
                             # never let the cleanup-only reconciliation below
                             # reopen the database after that rejection.
-                            return manager.snapshot(include_sessions=False)
+                            return manager.snapshot(include_sessions=include_sessions)
                 if prune_missing:
                     remove_missing = getattr(manager._search_index, "remove_missing", None)
                     if callable(remove_missing):
                         remove_missing(
                             entry[0] for entry in manager.search_index_entries()
                         )
-                return manager.snapshot(include_sessions=False)
+                return manager.snapshot(include_sessions=include_sessions)
             except Exception:
                 # Fall back to the compatibility indexer if the optional warm
                 # job is unavailable or fails during startup.  Search remains
@@ -465,7 +469,7 @@ class SessionCleanupWorker:
                     prune_missing=self._pending_index_prune_missing,
                 )
             )
-        return manager.snapshot(include_sessions=False)
+        return manager.snapshot(include_sessions=include_sessions)
 
     def _search_index_job_current(self, job: _SearchIndexJob) -> bool:
         with self._index_schedule_lock:
