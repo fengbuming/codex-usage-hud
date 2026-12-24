@@ -181,7 +181,7 @@ jobs:
           tests/test_renderer_assets.py
           tests/test_renderer_session_cleanup_selection.py
           tests/test_architecture.py::test_cli_facade_import_does_not_eagerly_load_qt_hud
-          tests/test_ui.py::DaemonLifecycleTests::test_launch_codex_app_debugger_uses_macos_open_args
+          tests/test_codex_app_runtime.py::test_macos_debug_launch_uses_explicit_port_and_reports_success
 
   merge-gate:
     name: HUD CI gate
