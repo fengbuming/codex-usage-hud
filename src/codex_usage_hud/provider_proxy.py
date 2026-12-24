@@ -740,9 +740,10 @@ class ProviderProxyRelay:
                         headers.update({"Connection": "Upgrade", "Upgrade": "websocket"})
                     body = receive_body(self.rfile, self.headers, body_files)
                     request_path = urlsplit(target).path.rstrip("/")
-                    mappings = route.get("background_model_mappings") if (
+                    observe_background = (
                         self.command == "POST" and not upgrade and request_path.endswith("/responses")
-                    ) else None
+                    )
+                    mappings = route.get("background_model_mappings") if observe_background else None
                     encoding = self.headers.get("Content-Encoding")
                     if gateway and encoding:
                         body = decode_body(body, encoding)
@@ -784,7 +785,6 @@ class ProviderProxyRelay:
                             serve_image_generation(self, gateway_path, route, body)
                             return
                         original_body = mapping_body = body
-                        observe_background = self.command == "POST" and not upgrade and request_path.endswith("/responses")
                         if not gateway and observe_background and encoding:
                             try:
                                 mapping_body = decode_body(body, encoding)
@@ -815,8 +815,8 @@ class ProviderProxyRelay:
                                 from .provider_gateway import apply_request_service_tier
 
                                 body = apply_request_service_tier(body, route.get("service_tier_override"))
-                    forwarded_body = mapping_body if body is original_body else body
                     if observe_background:
+                        forwarded_body = mapping_body if body is original_body else body
                         observation_path = _observe_background_request(
                             self.headers, mapping_body, route, self.hud_request_id,
                             forwarded_body=forwarded_body,

@@ -321,7 +321,20 @@ def test_release_waits_for_search_and_clear_removes_only_owned_artifacts(
     assert disk.clear_index()["removedFiles"] >= 2
     assert path.exists()
     assert not any(artifact.exists() for artifact in disk.index_artifact_paths())
-    assert not disk.search("needle")["matches"]
+    for query in ("needle", ""):
+        disk.begin_query()
+        result = disk.search(query)
+        assert not result["matches"]
+        assert result["indexed"] == 0 and result["memoryLoaded"] is True
+        assert not any(artifact.exists() for artifact in disk.index_artifact_paths())
+    reopened = OnDemandSessionSearchIndex(disk.path)
+    try:
+        assert not reopened.search("needle")["matches"]
+        assert not any(artifact.exists() for artifact in reopened.index_artifact_paths())
+        reopened.upsert("one", [path])
+        assert reopened.search("needle")["matches"] == expected["matches"]
+    finally:
+        reopened.close()
 
 
 def test_sidecar_transaction_failure_cannot_publish_partial_postings(pair, tmp_path):

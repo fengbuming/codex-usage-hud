@@ -462,6 +462,7 @@ const backgroundUsageState = {{
   scope: "source_pending",
   feature: "",
   model: "",
+  provider: "",
   selectedEventId: "",
   selectedSessionId: "",
   data: {{ summary: {{}} }},
@@ -470,7 +471,7 @@ const backgroundUsageState = {{
   detailLoading: false,
   error: "",
   loadedRevision: 7,
-  loadedFilterKey: JSON.stringify(["7d", "background", "", ""]),
+  loadedFilterKey: JSON.stringify(["7d", "background", "", "", ""]),
   promptExpanded: false,
   queryRequestId: "",
   queryFilterKey: "",
@@ -500,7 +501,7 @@ const domain = createBackgroundUsageDomain(ctx, shared);
   assert.equal(backgroundUsageState.loading, true);
   assert.equal(
     backgroundUsageState.queryFilterKey,
-    JSON.stringify(["7d", "source_pending", "", ""]),
+    JSON.stringify(["7d", "source_pending", "", "", ""]),
   );
   assert.equal(sent[0].action, "backgroundUsageQuery");
   assert.deepEqual(sent[0].filters, {{
@@ -508,6 +509,7 @@ const domain = createBackgroundUsageDomain(ctx, shared);
     scope: "source_pending",
     feature: "",
     model: "",
+    provider: "",
     eventId: "",
   }});
   console.log("background-usage-filter-cache-ok");

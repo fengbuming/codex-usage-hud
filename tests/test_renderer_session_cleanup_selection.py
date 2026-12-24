@@ -6,6 +6,7 @@ import subprocess
 
 from codex_usage_hud.renderer_assets.router import TEXT as ROUTER
 from codex_usage_hud.renderer_assets.session_cleanup import TEXT as SESSION_CLEANUP
+from codex_usage_hud.renderer_assets.settings_shell import TEXT as SETTINGS_SHELL
 
 
 _HOST = r"""
@@ -306,6 +307,36 @@ assert.equal(frames.length, 0);
 send("keydown", { key: "Enter" });
 assert.equal(timers.size, 0);
 assert.deepEqual(commands.map(({ query }) => query), ["pre\u4e2d\u6587", "next"]);
+""")
+
+
+def test_index_completion_only_refreshes_the_committed_search(tmp_path) -> None:
+    start = SETTINGS_SHELL.index("        const sessionIndex = status?.sessionIndex")
+    end = SETTINGS_SHELL.index("        const workdirOptionsResponse", start)
+    handler = SETTINGS_SHELL[start:end]
+    _run(tmp_path, r"""
+function applyIndexStatus(payload, status = {}) {
+""" + handler + r"""
+}
+const input = { value: "zhongwen" };
+root.querySelector = () => input;
+document.getElementById = (id) => id === rootId ? root : modal;
+sessionCleanupState.search = "confirmed";
+sessionCleanupState.composingSearch = input;
+sessionCleanupState.sessionIndex = { jobState: "running" };
+applyIndexStatus({ sessionIndex: { jobState: "idle", enabled: true } });
+assert.deepEqual(commands.map(({ query }) => query), ["confirmed"]);
+
+sessionCleanupState.search = "";
+sessionCleanupState.sessionIndex = { jobState: "running" };
+applyIndexStatus({ sessionIndex: { jobState: "idle", enabled: true } });
+sessionCleanupState.search = "confirmed";
+sessionCleanupState.sessionIndex = { jobState: "running" };
+applyIndexStatus({ sessionIndex: { jobState: "idle", enabled: false } });
+sessionCleanupState.sessionIndex = { jobState: "attached" };
+sessionCleanupSearchTimer = 1;
+applyIndexStatus({ sessionIndex: { jobState: "idle", enabled: true } });
+assert.equal(commands.length, 1);
 """)
 
 

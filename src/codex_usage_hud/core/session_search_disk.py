@@ -830,6 +830,16 @@ class OnDemandSessionSearchIndex(SessionSearchIndex):
 
     def search(self, query, **kwargs):
         with self._lock:
+            # Opening the query connection or loading the catalog creates
+            # files. Leave a missing or cleared store empty until a build.
+            if not self._memory_loaded and not self.path.is_file():
+                return {
+                    "query": str(query or ""),
+                    "matches": [],
+                    "indexed": 0,
+                    "indexAvailable": True,
+                    "memoryLoaded": True,
+                }
             interactive = kwargs.get("load", True)
             if interactive and str(query or "").strip():
                 self._retain_queries = True
@@ -931,6 +941,8 @@ class OnDemandSessionSearchIndex(SessionSearchIndex):
     def begin_query(self):
         """Only an explicit query/navigation extends the residency window."""
         with self._lock:
+            if not self._memory_loaded and not self.path.is_file():
+                return
             self._retain_queries = True
             self._schedule_release()
 

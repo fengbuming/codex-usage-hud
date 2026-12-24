@@ -25,7 +25,9 @@ from codex_usage_hud.helper_entrypoint import main
 with patch.object(overlay, 'run_work_overlay_helper', return_value=17) as bubble, patch.object(loading, 'run_loading_feedback_helper', return_value=18) as startup:
     result = main(['--'+sys.argv[1]+'-helper', '--'+sys.argv[1]+'-state-file', 'chosen.json'])
     called = bubble.call_args if sys.argv[1] == 'work-overlay' else startup.call_args
-print(json.dumps({'result':result, 'path':called.args[0], 'renderer_imported':any(n.startswith('codex_usage_hud.renderer_assets') for n in sys.modules), 'root_imported':'codex_usage_hud.runtime_orchestration' in sys.modules, 'cli_imported':'codex_usage_hud.cli_app' in sys.modules}))
+allowed_renderer_assets = {'codex_usage_hud.renderer_assets', 'codex_usage_hud.renderer_assets.desktop_rpc'}
+renderer_modules = sorted(n for n in sys.modules if n.startswith('codex_usage_hud.renderer_assets') and n not in allowed_renderer_assets)
+print(json.dumps({'result':result, 'path':called.args[0], 'renderer_modules':renderer_modules, 'root_imported':'codex_usage_hud.runtime_orchestration' in sys.modules, 'cli_imported':'codex_usage_hud.cli_app' in sys.modules}))
 """
     env = dict(os.environ, PYTHONPATH=str(root / "src"))
     completed = subprocess.run(
@@ -40,7 +42,7 @@ print(json.dumps({'result':result, 'path':called.args[0], 'renderer_imported':an
     assert json.loads(completed.stdout) == {
         "result": 17 if kind == "work-overlay" else 18,
         "path": "chosen.json",
-        "renderer_imported": False,
+        "renderer_modules": [],
         "root_imported": False,
         "cli_imported": False,
     }

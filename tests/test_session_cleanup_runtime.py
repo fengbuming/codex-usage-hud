@@ -13,6 +13,9 @@ import pytest
 
 from codex_usage_hud.core.runtime_events import RuntimeEventBus
 from codex_usage_hud.core.session_cleanup import SessionCleanupError, SessionCleanupManager
+from codex_usage_hud.core.session_index_job import SessionIndexWarmJob
+from codex_usage_hud.platforms.file_watcher import FileChangeWatcher
+from codex_usage_hud.runtime_commands import RuntimeCommandPorts, handle_session_index_command
 from codex_usage_hud.session_cleanup_runtime import SessionCleanupWorker
 
 
@@ -811,7 +814,10 @@ def test_session_cleanup_worker_runs_indexed_search_without_delete_path() -> Non
         assert worker.close()
 
 
-def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index() -> None:
+@pytest.mark.parametrize("use_warm_job", [False, True], ids=["compat", "warm"])
+def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index(
+    use_warm_job: bool,
+) -> None:
     session_id = "10000000-0000-4000-8000-000000000091"
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -874,6 +880,18 @@ def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index()
             runtime_events=RuntimeEventBus(),
         )
         worker = SessionCleanupWorker(context, manager, on_deleted=lambda *_args: None)
+        worker._search_watcher = FileChangeWatcher(
+            worker._on_search_files_changed, fallback_poll_seconds=0.05, force_polling=True
+        )
+        job = None
+        if use_warm_job:
+            job = SessionIndexWarmJob(
+                manager,
+                state_path=root / "warm-state.json",
+                before_clear=worker.prepare_search_index_clear,
+                after_clear=worker.finish_search_index_clear,
+            )
+            context.session_index_warm_job = job
         try:
             accepted = worker.enqueue(
                 {"action": "sessionCleanupScan", "requestId": "resident-scan"}
@@ -883,15 +901,21 @@ def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index()
             while context.session_cleanup_payload.get("operation", {}).get("state") != "completed":
                 assert time.monotonic() < deadline
                 time.sleep(0.01)
-            while context.session_cleanup_payload.get("search", {}).get("indexState") != "ready":
-                assert time.monotonic() < deadline
-                time.sleep(0.01)
+            if job is None:
+                while context.session_cleanup_payload.get("search", {}).get("indexState") != "ready":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            else:
+                while job.status()["coverage"] != "range_done(1m)":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
 
             result = manager.search("resident-worker-marker", request_id="resident-search")
             assert result["search"]["matches"]
             assert manager._search_index.memory_loaded is True
 
             row_id = result["search"]["matches"][0]
+            assert context.session_cleanup_payload["sessions"][0]["id"] == row_id
             rollout.write_text(
                 rollout.read_text(encoding="utf-8")
                 + json.dumps(
@@ -927,7 +951,54 @@ def test_session_cleanup_worker_indexes_after_scan_and_searches_resident_index()
                 time.sleep(0.01)
             assert "sessions" in context.session_cleanup_payload
             assert "sessions" not in context.session_cleanup_delta
+
+            def command(action, request_id, **fields):
+                worker.enqueue({"action": action, "requestId": request_id, **fields})
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    payload = context.session_cleanup_payload
+                    operation = payload.get("operation", {})
+                    if operation.get("requestId") == request_id and operation.get("state") == "completed":
+                        return payload
+                    time.sleep(0.01)
+                pytest.fail(f"{request_id} did not complete: {payload}")
+
+            rescanned = command("sessionCleanupScan", "rescan")
+            fresh_id = rescanned["sessions"][0]["id"]
+            assert fresh_id != row_id
+            searched = command("sessionCleanupSearch", "after-rescan", query="resident-worker-marker")
+            assert searched["search"]["matches"] == [fresh_id]
+            assert searched["search"]["revision"] == searched["revision"] == rescanned["revision"]
+            assert searched["sessions"][0]["id"] == fresh_id
+
+            if job is not None:
+                ports = RuntimeCommandPorts(cleanup_worker=worker, cleanup_manager=manager, session_index_job=job)
+                cleared = handle_session_index_command(
+                    {"action": "sessionIndexControl", "control": "clear"}, ports
+                )["sessionIndex"]
+                assert cleared["accepted"] and not cleared["enabled"] and cleared["diskBytes"] == 0
+                assert not context.session_cleanup_payload["search"]["matches"]
+                disabled = command("sessionCleanupScan", "disabled-scan")
+                disabled_id = disabled["sessions"][0]["id"]
+                body = command("sessionCleanupSearch", "cleared-body", query="resident-worker-marker")
+                assert body["search"]["state"] == "completed" and not body["search"]["matches"]
+                title = command("sessionCleanupSearch", "cleared-title", query="Resident worker")
+                assert title["search"]["matches"] == [disabled_id]
+                assert job.status()["diskBytes"] == 0
+                assert rollout.exists()
+                enabled = handle_session_index_command(
+                    {"action": "sessionIndexControl", "control": "enable", "range": "1m"}, ports
+                )["sessionIndex"]
+                assert enabled["accepted"]
+                deadline = time.monotonic() + 3
+                while job.status()["coverage"] != "range_done(1m)":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                rebuilt = command("sessionCleanupSearch", "after-rebuild", query="resident-worker-marker")
+                assert rebuilt["search"]["matches"] == [disabled_id]
         finally:
+            if job is not None:
+                job.close()
             assert worker.close()
 
 

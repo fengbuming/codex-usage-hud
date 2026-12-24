@@ -15585,21 +15585,13 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           if (
             new Set(["running", "attached"]).has(prevIndexJobState)
             && newIndexJobState === "idle"
+            && sessionIndex.enabled !== false
+            && !sessionCleanupSearchTimer
+            && String(sessionCleanupState.search || "").trim()
           ) {
-            const indexRoot = document.getElementById(rootId);
-            const indexSearchInput = indexRoot
-              ? indexRoot.querySelector('[data-session-cleanup-search="true"]')
-              : null;
-            const indexSearchText = indexSearchInput
-              ? String(indexSearchInput.value || "").trim()
-              : "";
-            // Prefer the live input box; fall back to the committed query when
-            // the storage panel is not mounted (modal closed but a prior search
-            // was active). Empty content means nothing to refresh.
-            const indexSearchQuery = indexSearchText || String(sessionCleanupState.search || "").trim();
-            if (indexSearchQuery) {
-              requestSessionCleanupSearch(indexSearchQuery);
-            }
+            // The live input can contain an unfinished IME candidate. When
+            // typing has already queued a query, let that request run once.
+            requestSessionCleanupSearch();
           }
         }
         const workdirOptionsResponse = status?.sessionCleanupWorkdirOptions;

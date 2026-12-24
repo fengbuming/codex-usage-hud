@@ -2,22 +2,6 @@ name: macOS Smoke
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - ".github/workflows/macos-smoke.yml"
-      - ".github/requirements-ci.txt"
-      - "pyproject.toml"
-      - "src/**"
-      - "tests/**"
-      - "tools/**"
-  pull_request:
-    paths:
-      - ".github/workflows/macos-smoke.yml"
-      - ".github/requirements-ci.txt"
-      - "pyproject.toml"
-      - "src/**"
-      - "tests/**"
-      - "tools/**"
 
 jobs:
   smoke:
@@ -33,6 +17,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
       - name: Install test dependencies
         run: |

@@ -420,7 +420,7 @@ class BackgroundUsageScannerTests(unittest.TestCase):
                         event_id, thread_id, feature_key, feature_label, process_uuid,
                         first_seen_at, last_seen_at, request_count, classification_state,
                         app_attribution
-                    ) VALUES(?, ?, 'commit_message', '生成提交信息', ?, 1_900, 1_901, 1,
+                    ) VALUES(?, ?, 'commit_message', '生成提交信息', ?, 1900, 1901, 1,
                              'unattributed', 'provider_turn_metadata')""",
                     (VISIBLE_ID, VISIBLE_ID, APP_PROCESS),
                 )
