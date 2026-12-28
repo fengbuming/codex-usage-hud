@@ -30,6 +30,7 @@ WORK_OVERLAY_MARGIN = 16
 WORK_OVERLAY_ESTIMATED_ITEM_HEIGHT = 160
 DESKTOP_OVERLAY_PACKAGE = "PySide6"
 DESKTOP_OVERLAY_PIP_SPEC = "PySide6>=6.8"
+RUST_OVERLAY_EXECUTABLE = "codex-hud-work-overlay.exe"
 
 _DESKTOP_OVERLAY_INSTALL_PROCESS: subprocess.Popen[Any] | None = None
 _FORCE_DESKTOP_OVERLAY_MISSING = False
@@ -94,6 +95,23 @@ def _pyside6_version() -> str:
         return ""
 
 
+def _rust_overlay_executable() -> Path:
+    frozen_root = getattr(sys, "_MEIPASS", None)
+    if frozen_root:
+        bundled = Path(frozen_root) / "codex_usage_hud" / "bin" / RUST_OVERLAY_EXECUTABLE
+        if bundled.is_file():
+            return bundled
+    project_root = Path(__file__).resolve().parents[2]
+    return (
+        project_root
+        / "tools"
+        / "rust_work_overlay"
+        / "target"
+        / "release"
+        / RUST_OVERLAY_EXECUTABLE
+    )
+
+
 def _desktop_overlay_install_running() -> bool:
     global _DESKTOP_OVERLAY_INSTALL_PROCESS
     process = _DESKTOP_OVERLAY_INSTALL_PROCESS
@@ -112,7 +130,7 @@ def _desktop_overlay_can_install() -> bool:
     return bool(sys.executable) and not bool(getattr(sys, "frozen", False))
 
 
-def _desktop_overlay_dependency_status() -> dict[str, object]:
+def _desktop_overlay_dependency_status(backend: str = "pyside6") -> dict[str, object]:
     real_installed = _pyside6_runtime_available(honor_force=False)
     # Forced-missing simulation reports not installed until install/enable clears it.
     installed = real_installed and not _force_desktop_overlay_missing()
@@ -132,6 +150,8 @@ def _desktop_overlay_dependency_status() -> dict[str, object]:
         "installCommand": install_command,
         "forcedMissing": _force_desktop_overlay_missing(),
         "realInstalled": real_installed,
+        "rustAvailable": _rust_overlay_executable().is_file(),
+        "selectedBackend": "rust" if str(backend).lower() == "rust" else "pyside6",
     }
 
 

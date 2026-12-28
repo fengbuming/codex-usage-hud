@@ -2432,7 +2432,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
   function renderRestReminderBubble(root, reminder) {
     const bubble = root?.querySelector?.('[data-rest-reminder-bubble="true"]');
     if (!bubble) return false;
-    const fallback = desktopOverlayDependency().installed === false;
+    const overlayDependency = desktopOverlayDependency();
+    const nativeRustReady = String(currentPayload()?.settings?.work_overlay_backend || "pyside6") === "rust"
+      && overlayDependency.rustAvailable === true;
+    const fallback = overlayDependency.installed === false && !nativeRustReady;
     const visible = fallback && reminder?.bubbleVisible === true;
     bubble.dataset.visible = visible ? "true" : "false";
     if (!visible) {
@@ -11359,6 +11362,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           display_mode: "renderer",
           work_overlay_max_items: 6,
           work_overlay_side: "right",
+          work_overlay_backend: "pyside6",
           pricing_url: "",
           budget_thresholds: [0.5, 0.8, 0.9, 1.0],
           weekly_adjustment_usd: 0,
@@ -11502,13 +11506,23 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
         return raw && typeof raw === "object" ? raw : {};
       }
 
-      function desktopOverlayDependencyHtml() {
+      function desktopOverlayDependencyHtml(backendOverride = "") {
         const dependency = desktopOverlayDependency();
+        const selectedBackend = String(backendOverride || currentPayload()?.settings?.work_overlay_backend || "pyside6").toLowerCase();
         const installed = !!dependency.installed;
+        const rustAvailable = !!dependency.rustAvailable;
         const installing = !!dependency.installing;
         const requiresRestart = !!dependency.requiresRestart;
         const canInstall = !!dependency.canInstall;
         const version = String(dependency.version || "").trim();
+        if (selectedBackend === "rust") {
+          return `
+            <div class="codex-usage-hud-overlay-dependency" data-installed="${rustAvailable}" title="Rust 原生会话气泡">
+              <span class="codex-usage-hud-overlay-dependency-state">${rustAvailable ? "已就绪" : "未构建"}</span>
+              <span class="codex-usage-hud-overlay-dependency-version">Rust 原生</span>
+            </div>
+          `;
+        }
         if (installed) {
           return `
             <div class="codex-usage-hud-overlay-dependency" data-installed="true" title="保存后显示方形进度气泡；会话完成后收起为圆形总结。">
@@ -11546,8 +11560,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
       }
 
       function syncDesktopOverlayDependency() {
-        const node = document.querySelector(`#${settingsModalId} [data-desktop-overlay-dependency="true"]`);
-        if (node) node.innerHTML = desktopOverlayDependencyHtml();
+        const modal = document.getElementById(settingsModalId);
+        const node = modal?.querySelector('[data-desktop-overlay-dependency="true"]');
+        const backend = modal?.querySelector('[data-setting-key="work_overlay_backend"]')?.value || "";
+        if (node) node.innerHTML = desktopOverlayDependencyHtml(backend);
       }
 
       function updateStateFromPayload(payload) {
@@ -13729,6 +13745,9 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           for (const layer of preservedSecondaryLayers) nextDialog.appendChild(layer);
         }
         modal.hidden = false;
+        const overlayBackendSelect = nextDialog?.querySelector('[data-setting-key="work_overlay_backend"]');
+        overlayBackendSelect?.addEventListener("change", syncDesktopOverlayDependency);
+        syncDesktopOverlayDependency();
         if (activeTab === "settings") {
           syncSettingsProviderTabNavigation(nextDialog);
           revealSettingsProviderTab(nextDialog?.querySelector('[data-provider-tab="true"][aria-selected="true"]'));
@@ -13795,6 +13814,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           <option value="right" ${overlaySide === "right" ? "selected" : ""}>右侧</option>
           <option value="left" ${overlaySide === "left" ? "selected" : ""}>左侧</option>
         `;
+        const rustOverlayOptionDisabled = desktopOverlayDependency().rustAvailable ? "" : "disabled";
         const weekdayOptions = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
           .map((label, index) => `<option value="${index}" ${Number(settings.weekly_reset_weekday) === index ? "selected" : ""}>${label}</option>`)
           .join("");
@@ -13833,6 +13853,10 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
               <div class="codex-usage-hud-settings-field">
                 <label>气泡运行环境</label>
                 <div class="codex-usage-hud-overlay-runtime-row">
+                  <select data-setting-key="work_overlay_backend" aria-label="气泡运行环境">
+                    <option value="rust" ${rustOverlayOptionDisabled} ${String(settings.work_overlay_backend || "pyside6") === "rust" ? "selected" : ""}>Rust 原生</option>
+                    <option value="pyside6" ${String(settings.work_overlay_backend || "pyside6") !== "rust" ? "selected" : ""}>PySide6</option>
+                  </select>
                   <div data-desktop-overlay-dependency="true">${desktopOverlayDependencyHtml()}</div>
                   <label class="codex-usage-hud-overlay-side-control" title="选择会话进度气泡显示在屏幕哪一侧">
                     <select data-setting-key="work_overlay_side" aria-label="气泡位置">${overlaySideOptions}</select>
@@ -16102,6 +16126,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
             workOverlaySelectableMax(),
           ),
           work_overlay_side: String(read("work_overlay_side") || settings.work_overlay_side || "right"),
+          work_overlay_backend: String(read("work_overlay_backend") || settings.work_overlay_backend || "pyside6"),
           pricing_url: String(settings.pricing_url || "").trim(),
           provider_settings: providerSettings,
           provider_order: draft.order,
@@ -23547,7 +23572,7 @@ searchDraft: String(_sessionCleanupFilterSnapshot.search || ""),
           #${rootId} .codex-usage-hud-overlay-runtime-row {
             min-width: 0;
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 72px;
+            grid-template-columns: 94px minmax(0, 1fr) 72px;
             gap: 6px;
             align-items: end;
           }

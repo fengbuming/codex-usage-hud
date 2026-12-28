@@ -282,6 +282,7 @@ class UserConfig:
     display_mode: str = DEFAULT_DISPLAY_MODE
     work_overlay_max_items: int = DEFAULT_WORK_OVERLAY_MAX_ITEMS
     work_overlay_side: str = DEFAULT_WORK_OVERLAY_SIDE
+    work_overlay_backend: str = "pyside6"
     model_prices: dict[str, ModelPrice] = field(default_factory=default_model_prices)
     pricing_versions: tuple[PriceVersion, ...] = ()
     pricing_audit: tuple[PriceAuditRecord, ...] = ()
@@ -399,6 +400,9 @@ class UserConfig:
             display_mode=normalize_display_mode(value.get("display_mode")),
             work_overlay_max_items=work_overlay_max_items,
             work_overlay_side=normalize_work_overlay_side(value.get("work_overlay_side")),
+            work_overlay_backend=normalize_work_overlay_backend(
+                value.get("work_overlay_backend")
+            ),
             model_prices=prices,
             pricing_versions=pricing_versions,
             pricing_audit=pricing_audit,
@@ -490,6 +494,7 @@ class UserConfig:
             "display_mode": self.display_mode,
             "work_overlay_max_items": int(self.work_overlay_max_items),
             "work_overlay_side": self.work_overlay_side,
+            "work_overlay_backend": self.work_overlay_backend,
             "pricing_url": self.pricing_url,
             "pricing_sync": dict(self.pricing_sync),
             "budget_thresholds": list(self.budget_thresholds),
@@ -1384,6 +1389,11 @@ def normalize_work_overlay_side(value: Any) -> str:
     return side if side in VALID_WORK_OVERLAY_SIDES else DEFAULT_WORK_OVERLAY_SIDE
 
 
+def normalize_work_overlay_backend(value: Any) -> str:
+    backend = str(value or "pyside6").strip().lower()
+    return backend if backend in {"pyside6", "rust"} else "pyside6"
+
+
 def _extract_price_collection(value: Any) -> dict[str, ModelPrice]:
     prices: dict[str, ModelPrice] = {}
     if isinstance(value, Mapping):
@@ -1514,6 +1524,7 @@ __all__ = [
     "save_rest_reminder_state",
     "normalize_work_overlay_max_items",
     "normalize_work_overlay_side",
+    "normalize_work_overlay_backend",
     "parse_thresholds",
     "pricing_export_payload",
     "minimal_price_example",

@@ -98,6 +98,20 @@ def test_overlay_side_save_uses_overlay_partial_domain() -> None:
     ) == {"settings", "overlay"}
 
 
+def test_overlay_backend_save_uses_overlay_partial_domain() -> None:
+    previous = UserConfig.defaults()
+    current = UserConfig.from_dict(
+        {**previous.to_dict(), "work_overlay_backend": "rust"}
+    )
+
+    assert "work_overlay_backend" in changed_config_keys(previous, current)
+    assert partial_domains_for_command(
+        {"action": "save"},
+        previous_config=previous,
+        current_config=current,
+    ) == {"settings", "overlay"}
+
+
 def test_lock_screen_stop_save_uses_settings_partial_domain() -> None:
     previous = UserConfig.defaults()
     current = UserConfig.from_dict(

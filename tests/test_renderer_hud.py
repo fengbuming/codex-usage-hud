@@ -620,6 +620,10 @@ class RendererHudPayloadTests(unittest.TestCase):
         self.assertIn("会话进度气泡数量", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("0 为关闭", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("气泡运行环境", renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn('data-setting-key="work_overlay_backend"', renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn('<option value="rust"', renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn('<option value="pyside6"', renderer_hud.RENDERER_HUD_SCRIPT)
+        self.assertIn("rustAvailable", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn("codex-usage-hud-settings-compact-inputs", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertNotIn("<span>位置</span>", renderer_hud.RENDERER_HUD_SCRIPT)
         self.assertIn('aria-label="气泡位置"', renderer_hud.RENDERER_HUD_SCRIPT)
@@ -2965,7 +2969,7 @@ console.log(JSON.stringify(results));
         script = renderer_hud.RENDERER_HUD_SCRIPT
 
         self.assertIn('data-rest-reminder-bubble="true"', script)
-        self.assertIn("desktopOverlayDependency().installed === false", script)
+        self.assertIn("overlayDependency.installed === false && !nativeRustReady", script)
         self.assertIn("reminder?.bubbleVisible === true", script)
         self.assertIn("function positionRestReminderBubble", script)
         self.assertIn("const composer = composerRect()", script)

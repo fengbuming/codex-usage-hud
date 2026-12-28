@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -117,6 +118,33 @@ class PyInstallerCommandTests(unittest.TestCase):
         self.assertNotIn("PYTHONHOME", environment)
         self.assertEqual(environment["PYTHONPATH"], str(source_root.resolve()))
         self.assertEqual(environment["PYTHONNOUSERSITE"], "1")
+
+    def test_rust_overlay_helper_build_is_added_to_package_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            build_root = Path(temp_dir)
+
+            def create_helper(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                command = kwargs.get("args")
+                if command is None and args:
+                    command = args[0]
+                self.assertIn("--locked", command)
+                target_root = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+                executable = target_root / "release" / build_exe.RUST_OVERLAY_EXECUTABLE
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_bytes(b"rust-helper")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with (
+                patch.object(build_exe.shutil, "which", return_value="cargo"),
+                patch.object(build_exe.subprocess, "run", side_effect=create_helper),
+            ):
+                helper = build_exe.build_rust_overlay_helper(build_root)
+
+            self.assertTrue(helper.is_file())
+            self.assertEqual(
+                build_exe.rust_overlay_data_file(helper),
+                (helper, "codex_usage_hud/bin"),
+            )
 
     def test_windows_build_environment_excludes_foreign_native_toolchains(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

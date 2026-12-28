@@ -25,7 +25,9 @@ SESSION_INDEX_COMMANDS = frozenset(
     }
 )
 
-_OVERLAY_KEYS = frozenset({"work_overlay_max_items", "work_overlay_side"})
+_OVERLAY_KEYS = frozenset(
+    {"work_overlay_max_items", "work_overlay_side", "work_overlay_backend"}
+)
 _SESSION_ACTIVITY_KEYS = frozenset({"stop_hud_on_lock_screen"})
 _QUICK_LAUNCH_KEYS = frozenset({"quick_launch_providers"})
 _REST_KEYS = frozenset(

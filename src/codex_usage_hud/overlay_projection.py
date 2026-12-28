@@ -14,6 +14,7 @@ from .config import (
     DEFAULT_WORK_OVERLAY_MAX_ITEMS,
     DEFAULT_WORK_OVERLAY_SIDE,
     normalize_work_overlay_max_items,
+    normalize_work_overlay_backend,
     normalize_work_overlay_side,
 )
 from .core import WorkStatusItem
@@ -649,6 +650,13 @@ def _work_overlay_side_for_context(context: object) -> str:
     config = getattr(context, "user_config", None)
     return normalize_work_overlay_side(
         getattr(config, "work_overlay_side", DEFAULT_WORK_OVERLAY_SIDE)
+    )
+
+
+def _work_overlay_backend_for_context(context: object) -> str:
+    config = getattr(context, "user_config", None)
+    return normalize_work_overlay_backend(
+        getattr(config, "work_overlay_backend", "pyside6")
     )
 
 

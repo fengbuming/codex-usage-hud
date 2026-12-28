@@ -3364,7 +3364,7 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-overlay-runtime-row {
             min-width: 0;
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 72px;
+            grid-template-columns: 94px minmax(0, 1fr) 72px;
             gap: 6px;
             align-items: end;
           }

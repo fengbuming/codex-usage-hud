@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import shutil
 import shlex
 import subprocess
 import sys
@@ -130,6 +131,8 @@ DEFAULT_EXCLUDED_QT_MODULES = (
     "PySide6.QtConcurrent",
     "PySide6.QtCore5Compat",
 )
+RUST_OVERLAY_MANIFEST = PROJECT_ROOT / "tools" / "rust_work_overlay" / "Cargo.toml"
+RUST_OVERLAY_EXECUTABLE = "codex-hud-work-overlay.exe"
 # QtCore/QtGui/QtWidgets/QtNetwork must NOT be excluded: they are the
 # Essentials modules the desktop work-overlay helper actually imports.
 
@@ -279,6 +282,48 @@ def ensure_pyinstaller(python_executable: Path, *, bootstrap: bool) -> None:
         ) from exc
 
 
+def build_rust_overlay_helper(build_root: Path) -> Path:
+    """Build the standalone native bubble helper for the Windows package."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise RuntimeError("Rust Cargo is required to package the native bubble helper.")
+    target_root = build_root / "rust-overlay"
+    environment = os.environ.copy()
+    environment["CARGO_TARGET_DIR"] = str(target_root)
+    try:
+        result = subprocess.run(
+            [
+                cargo,
+                "build",
+                "--locked",
+                "--release",
+                "--manifest-path",
+                str(RUST_OVERLAY_MANIFEST),
+            ],
+            cwd=str(PROJECT_ROOT),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        output = "\n".join((exc.stdout or "", exc.stderr or "")).strip()
+        tail = "\n".join(output.splitlines()[-50:])
+        raise RuntimeError(f"Unable to build the Rust bubble helper.\n{tail}") from exc
+    output = "\n".join((result.stdout or "", result.stderr or "")).strip()
+    if output:
+        print("[build] Rust bubble helper built successfully.")
+    executable = target_root / "release" / RUST_OVERLAY_EXECUTABLE
+    if not executable.is_file():
+        raise RuntimeError(f"Cargo did not produce {executable}.")
+    return executable
+
+
+def rust_overlay_data_file(executable: Path) -> tuple[Path, str]:
+    """Return the packaged executable and its importable runtime location."""
+    return executable, "codex_usage_hud/bin"
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI parser for the build helper."""
     parser = argparse.ArgumentParser(
@@ -349,6 +394,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    try:
+        rust_overlay = build_rust_overlay_helper(build_root)
+    except (OSError, RuntimeError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    command = build_pyinstaller_command(
+        python_executable=Path(sys.executable),
+        entry_script=entry_script,
+        src_root=SRC_ROOT,
+        dist_root=dist_root,
+        build_root=build_root,
+        name=args.name,
+        excluded_qt_modules=() if args.no_exclude_qt else DEFAULT_EXCLUDED_QT_MODULES,
+        data_files=(*DEFAULT_DATA_FILES, rust_overlay_data_file(rust_overlay)),
+    )
 
     output_exe = dist_root / f"{args.name}.exe"
     try:
