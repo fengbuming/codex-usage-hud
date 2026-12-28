@@ -32,7 +32,8 @@ class _UnsupportedBackgroundMappings(RuntimeError):
     def __init__(self) -> None:
         super().__init__(
             "当前常驻代理不支持后台模型映射，配置未保存。"
-            "请等进行中的请求结束，重启电脑以加载新代理后再试。"
+            "可先撤销本次后台模型映射改动并保存。"
+            "如需应用映射，请等待进行中的请求结束，重载代理后再试。"
         )
 
 # A HUD launched from the Windows desktop can itself be placed in a
