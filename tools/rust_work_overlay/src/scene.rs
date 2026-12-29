@@ -109,7 +109,7 @@ unsafe fn draw_item(app: &OverlayApp, item: &Value, now: Instant) -> Surface {
     let mut layer = if circle {
         Surface::new(COMPLETED_SIZE, COMPLETED_SIZE)
     } else {
-        Surface::new(430, 110)
+        Surface::new(WINDOW_WIDTH, CARD_HEIGHT)
     };
     if circle {
         let theme = app.state["theme"].as_object();
@@ -165,7 +165,7 @@ unsafe fn animate(frame: &mut Surface, app: &OverlayApp, change: &ItemTransition
                 morph.paint(|g| {
                     draw_gradient_shape(
                         g,
-                        card::rect(0.7, 0.7, width as f32 - 1.4, 108.6),
+                        card::rect(0.7, 0.7, width as f32 - 1.4, CARD_HEIGHT as f32 - 1.4),
                         radius,
                         (
                             theme_color(palette, "fillStart", &stops.0),

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod badge;
 mod card;
 mod effects;
 mod hotspots;
@@ -62,7 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_WIDTH: i32 = 430;
-const CARD_HEIGHT: i32 = 110;
+const CARD_HEIGHT: i32 = 128;
 const COMPLETED_SIZE: i32 = 168;
 const COMPLETED_ROW_HEIGHT: i32 = 180;
 const COMPLETED_GAP: i32 = 8;
@@ -117,6 +118,7 @@ struct OverlayApp {
     displayed: Vec<Value>,
     hits: Vec<HitRegion>,
     hotspots: Hotspots,
+    badge_label_bounds: HashMap<String, badge::LabelBounds>,
     hover_regions: Vec<(RECT, bool)>,
     item_rects: HashMap<String, RECT>,
     window_rect: RECT,
@@ -491,8 +493,10 @@ fn work_card_hotspots(item: &Value, card_rect: RECT) -> Vec<HitRegion> {
         });
     }
     if bool_value(item, "systemAction") {
+        let mut rect = card::system_action_bounds();
+        offset(&mut rect, card_rect.left, card_rect.top);
         hits.push(HitRegion {
-            rect: local_rect(card_rect.left + 10, card_rect.top + 81, 250, 18),
+            rect,
             action: HitAction::SystemAction(item.clone()),
         });
     }
@@ -572,6 +576,7 @@ impl OverlayApp {
             displayed: Vec::new(),
             hits: Vec::new(),
             hotspots: Hotspots::default(),
+            badge_label_bounds: HashMap::new(),
             hover_regions: Vec::new(),
             item_rects: HashMap::new(),
             window_rect: RECT::default(),
@@ -946,6 +951,9 @@ impl OverlayApp {
         let item_rects = layout_item_rects(&items, &self.side, layout_width);
         let mut rects = Vec::with_capacity(items.len());
         self.hover_regions.clear();
+        self.badge_label_bounds.retain(|id, _| {
+            items.iter().any(|item| item["id"] == *id && item["status"] == "recent")
+        });
         for item in &items {
             let is_completed = string_value(&item, "status") == "recent";
             let is_rest = string_value(&item, "kind") == "rest_reminder";
@@ -954,21 +962,12 @@ impl OverlayApp {
             };
             self.hover_regions.push((card_rect, is_completed));
             if is_completed {
-                rects.push(HitRegion {
-                    rect: local_rect(card_rect.left + 16, card_rect.top + 18, 136, 86),
-                    action: HitAction::Dismiss(item.clone()),
-                });
-                if workdir_link_clickable(item) {
-                    rects.push(HitRegion {
-                        rect: local_rect(
-                            card_rect.left + 12,
-                            card_rect.top + 124,
-                            COMPLETED_SIZE - 24,
-                            40,
-                        ),
-                        action: HitAction::Activate(item.clone()),
-                    });
-                }
+                rects.extend(
+                    self.badge_label_bounds
+                        .entry(string_value(item, "id"))
+                        .or_default()
+                        .hotspots(item, card_rect),
+                );
             } else if is_rest {
                 for (mut rect, action) in card::rest_buttons(item) {
                     offset(&mut rect, card_rect.left, card_rect.top);
@@ -1361,6 +1360,15 @@ fn main() -> windows::core::Result<()> {
             None,
         )?
     };
+    let startup_input = GdiplusStartupInput {
+        GdiplusVersion: 1,
+        ..Default::default()
+    };
+    let mut gdiplus_token = 0usize;
+    let mut startup_output = GdiplusStartupOutput::default();
+    let gdiplus_started =
+        unsafe { GdiplusStartup(&mut gdiplus_token, &startup_input, &mut startup_output).0 == 0 };
+
     if let Some(app) = APP.get() {
         if let Ok(mut app) = app.lock() {
             app.hwnd = hwnd;
@@ -1373,15 +1381,6 @@ fn main() -> windows::core::Result<()> {
     }
     write_heartbeat(&state_path);
     watch_state_directory(&state_path, hwnd);
-
-    let startup_input = GdiplusStartupInput {
-        GdiplusVersion: 1,
-        ..Default::default()
-    };
-    let mut gdiplus_token = 0usize;
-    let mut startup_output = GdiplusStartupOutput::default();
-    let gdiplus_started =
-        unsafe { GdiplusStartup(&mut gdiplus_token, &startup_input, &mut startup_output).0 == 0 };
 
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     let mut message = MSG::default();
@@ -1616,7 +1615,7 @@ unsafe fn draw_active_card_tide_gdiplus(graphics: *mut GpGraphics, accent: &str,
     let surface_alpha = ((0.45 + 0.35 * heat) * presence * 255.0).round() as u8;
     let mut state = 0;
     GdipSaveGraphics(graphics, &mut state);
-    let clip = rounded_path(1.0, 1.0, 428.0, 108.0, 9.0);
+    let clip = rounded_path(1.0, 1.0, 428.0, CARD_HEIGHT as f32 - 2.0, 9.0);
     if !clip.is_null() {
         GdipSetClipPath(graphics, clip, CombineModeIntersect);
         GdipDeletePath(clip);
@@ -1802,13 +1801,8 @@ unsafe fn draw_badge_content(
     {
         return;
     }
-    let mut format = std::ptr::null_mut();
-    if windows::Win32::Graphics::GdiPlus::GdipStringFormatGetGenericTypographic(&mut format).0 == 0
-        && !format.is_null()
-    {
-        GdipSetStringFormatAlign(format, StringAlignmentCenter);
-        GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
-        windows::Win32::Graphics::GdiPlus::GdipSetStringFormatFlags(format, 4096 | 16384 | 2048);
+    let format = badge::text_format();
+    if !format.is_null() {
         draw_arc_text_gdiplus(
             graphics,
             family,
@@ -1826,37 +1820,13 @@ unsafe fn draw_badge_content(
             false,
             false,
         );
-        draw_arc_text_gdiplus(
+        badge::Labels::new(item).draw(
             graphics,
             family,
             format,
-            item["presentation"]["leaf"]
-                .as_str()
-                .or_else(|| item["workdirName"].as_str())
-                .unwrap_or_default(),
-            78.0,
-            145.0,
-            35.0,
-            12.0,
-            0,
-            secondary_color,
-            true,
-            true,
-        );
-        gdip_draw_text_in_rect(
-            graphics,
-            "Segoe UI Symbol",
-            format,
-            "✓",
-            RectF {
-                X: 50.0,
-                Y: 27.0,
-                Width: 68.0,
-                Height: 29.0,
-            },
-            26.67,
-            FontStyleBold.0,
             theme_color(palette, "checkText", title_color),
+            title_color,
+            secondary_color,
         );
         gdip_draw_text_in_rect(
             graphics,
@@ -1900,21 +1870,6 @@ unsafe fn draw_badge_content(
                 Height: 16.0,
             },
             12.0,
-            FontStyleBold.0,
-            &title_color,
-        );
-        gdip_draw_text_in_rect(
-            graphics,
-            "Consolas",
-            format,
-            &rate_text(item, "sessionOutputTokensPerSecond"),
-            RectF {
-                X: 55.0,
-                Y: 55.0,
-                Width: 58.0,
-                Height: 27.0,
-            },
-            21.33,
             FontStyleBold.0,
             &title_color,
         );
@@ -2018,27 +1973,6 @@ unsafe fn draw_badge_content(
                 6.67,
                 0,
                 theme_color(palette, "statLabel", secondary_color),
-            );
-        }
-        let provider = item["presentation"]["profile"]
-            .as_str()
-            .or_else(|| item["modelProvider"].as_str())
-            .unwrap_or_default();
-        if !provider.is_empty() && provider.to_lowercase() != "unknown" && provider != "n/a" {
-            gdip_draw_text_in_rect(
-                graphics,
-                "Microsoft YaHei UI",
-                format,
-                &format!("[{}]", elide(&provider, 24)),
-                RectF {
-                    X: 24.0,
-                    Y: 137.0,
-                    Width: 120.0,
-                    Height: 12.0,
-                },
-                8.0,
-                1,
-                secondary_color,
             );
         }
         let _ = GdipDeleteStringFormat(format);
@@ -3046,7 +2980,8 @@ fn signed_hiword(value: isize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        local_rect, pointer_over_hover_region, work_card_hotspots, HitAction, COMPLETED_SIZE,
+        local_rect, pointer_over_hover_region, work_card_hotspots, HitAction, CARD_HEIGHT,
+        COMPLETED_SIZE,
     };
     use serde_json::json;
     use windows::Win32::Foundation::POINT;
@@ -3157,7 +3092,7 @@ mod tests {
     #[test]
     fn active_card_body_does_not_capture_clicks() {
         let item = json!({"id":"session-1","status":"tool","clientKind":"cli"});
-        let card = local_rect(0, 100, 430, 110);
+        let card = local_rect(0, 100, 430, CARD_HEIGHT);
         let hotspots = work_card_hotspots(&item, card);
 
         assert_eq!(hotspots.len(), 1);
@@ -3176,7 +3111,7 @@ mod tests {
             "workdir":"E:\\work",
             "status":"tool"
         });
-        let hotspots = work_card_hotspots(&item, local_rect(0, 100, 430, 110));
+        let hotspots = work_card_hotspots(&item, local_rect(0, 100, 430, CARD_HEIGHT));
 
         assert_eq!(hotspots.len(), 2);
         assert!(matches!(hotspots[0].action, HitAction::Dismiss(_)));

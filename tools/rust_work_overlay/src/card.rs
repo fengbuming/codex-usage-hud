@@ -3,8 +3,15 @@ use std::ptr::null_mut;
 use windows::Win32::Graphics::GdiPlus::{
     GdipSetClipRect, GdipSetStringFormatFlags, GdipSetStringFormatTrimming,
     GdipStringFormatGetGenericTypographic, StringAlignmentFar, StringAlignmentNear,
-    StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter, StringTrimmingNone,
+    StringFormatFlagsLineLimit, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
+    StringTrimmingNone,
 };
+
+const BODY_TOP: i32 = 36;
+const BODY_HEIGHT: i32 = 46;
+const ACTIVITY_TOP: i32 = BODY_TOP + BODY_HEIGHT + 2;
+const FOOTER_TOP: i32 = ACTIVITY_TOP + 20;
+const ROW_HEIGHT: i32 = 19;
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
     RectF {
@@ -28,7 +35,11 @@ pub(super) fn footer_bounds(item: &Value) -> RECT {
         .sum::<i32>()
         + 4)
     .clamp(4, 170);
-    local_rect(419 - round - width, 86, width, 19)
+    local_rect(419 - round - width, FOOTER_TOP, width, ROW_HEIGHT)
+}
+
+pub(super) fn system_action_bounds() -> RECT {
+    local_rect(11, FOOTER_TOP, 250, ROW_HEIGHT)
 }
 
 fn directory(item: &Value) -> String {
@@ -45,9 +56,9 @@ fn directory(item: &Value) -> String {
 
 pub(super) fn feed_button(expanded: bool) -> RECT {
     if expanded {
-        local_rect(397, 36, 22, 19)
+        local_rect(397, BODY_TOP, 22, ROW_HEIGHT)
     } else {
-        local_rect(371, 66, 48, 19)
+        local_rect(371, ACTIVITY_TOP, 48, ROW_HEIGHT)
     }
 }
 
@@ -153,7 +164,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
         0.5,
         0.5,
         429.0,
-        109.0,
+        CARD_HEIGHT as f32 - 1.0,
         10.0,
         gdip_color(theme_color(style, "panel", &panel)),
         gdip_color(edge),
@@ -161,13 +172,13 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
     if bool_value(item, "current") {
         let mut token = 0;
         GdipSaveGraphics(g, &mut token);
-        GdipSetClipRect(g, 0.0, 0.0, 8.0, 110.0, CombineModeIntersect);
+        GdipSetClipRect(g, 0.0, 0.0, 8.0, CARD_HEIGHT as f32, CombineModeIntersect);
         gdip_draw_rounded_box(
             g,
             1.0,
             1.0,
             428.0,
-            108.0,
+            CARD_HEIGHT as f32 - 2.0,
             9.0,
             0,
             gdip_color(theme_color(theme, "accent", accent)),
@@ -319,14 +330,21 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
     let rows = array_value(view, "rows");
     let mut saved = 0;
     GdipSaveGraphics(g, &mut saved);
-    GdipSetClipRect(g, 11.0, 36.0, 408.0, 49.0, CombineModeIntersect);
+    GdipSetClipRect(
+        g,
+        11.0,
+        BODY_TOP as f32,
+        408.0,
+        (FOOTER_TOP - BODY_TOP) as f32,
+        CombineModeIntersect,
+    );
     if expanded {
         for (i, row) in rows.iter().take(3).enumerate() {
             label(
                 &string_value(row, "text"),
                 rect(
                     11.0,
-                    36.0 + i as f32 * 16.0,
+                    BODY_TOP as f32 + i as f32 * 16.0,
                     if i == 0 { 384.0 } else { 408.0 },
                     16.0,
                 ),
@@ -337,14 +355,24 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             );
         }
     } else {
-        let height = if rows.is_empty() { 48.0 } else { 31.0 };
         GdipSetStringFormatLineAlign(fmt, StringAlignmentNear);
-        GdipSetStringFormatFlags(fmt, 0);
+        GdipSetStringFormatFlags(fmt, StringFormatFlagsLineLimit.0);
+        let mut body_clip = 0;
+        GdipSaveGraphics(g, &mut body_clip);
+        GdipSetClipRect(
+            g,
+            11.0,
+            BODY_TOP as f32,
+            402.0,
+            BODY_HEIGHT as f32,
+            CombineModeIntersect,
+        );
         if let Some((old, started)) = app.scroll.get(&id) {
-            let shift = 15.0 * ease_out_cubic(started.elapsed().as_secs_f64() / 0.18) as f32;
+            let shift =
+                BODY_HEIGHT as f32 * ease_out_cubic(started.elapsed().as_secs_f64() / 0.18) as f32;
             label(
                 old,
-                rect(11.0, 36.0 - shift, 402.0, height),
+                rect(11.0, BODY_TOP as f32 - shift, 402.0, BODY_HEIGHT as f32),
                 10.67,
                 false,
                 text,
@@ -352,7 +380,12 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             );
             label(
                 body,
-                rect(11.0, 51.0 - shift, 402.0, height),
+                rect(
+                    11.0,
+                    (BODY_TOP + BODY_HEIGHT) as f32 - shift,
+                    402.0,
+                    BODY_HEIGHT as f32,
+                ),
                 10.67,
                 false,
                 text,
@@ -365,13 +398,14 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
                 } else {
                     body
                 },
-                rect(11.0, 36.0, 402.0, height),
+                rect(11.0, BODY_TOP as f32, 402.0, BODY_HEIGHT as f32),
                 10.67,
                 false,
                 text,
                 StringAlignmentNear,
             );
         }
+        GdipRestoreGraphics(g, body_clip);
         GdipSetStringFormatFlags(fmt, StringFormatFlagsNoWrap.0);
         GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
         if let Some(row) = rows.last() {
@@ -382,7 +416,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             };
             label(
                 symbol,
-                rect(11.0, 66.0, 16.0, 19.0),
+                rect(11.0, ACTIVITY_TOP as f32, 16.0, ROW_HEIGHT as f32),
                 10.67,
                 false,
                 info,
@@ -390,7 +424,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             );
             label(
                 &string_value(row, "text"),
-                rect(29.0, 66.0, 338.0, 19.0),
+                rect(29.0, ACTIVITY_TOP as f32, 338.0, ROW_HEIGHT as f32),
                 9.33,
                 false,
                 muted,
@@ -405,7 +439,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             button.left as f32,
             button.top as f32,
             (button.right - button.left) as f32,
-            19.0,
+            (button.bottom - button.top) as f32,
         );
         gdip_draw_rounded_box(
             g,
@@ -432,7 +466,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
         gdip_draw_rounded_box(
             g,
             395.0,
-            86.0,
+            FOOTER_TOP as f32,
             24.0,
             18.0,
             9.0,
@@ -441,7 +475,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
         );
         label(
             &index.to_string(),
-            rect(395.0, 86.0, 24.0, 18.0),
+            rect(395.0, FOOTER_TOP as f32, 24.0, 18.0),
             8.0,
             true,
             theme_color(badge, "text", "#10161D"),
@@ -451,7 +485,12 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
     let dir = footer_bounds(item);
     label(
         &directory(item),
-        rect(dir.left as f32, 86.0, (dir.right - dir.left) as f32, 19.0),
+        rect(
+            dir.left as f32,
+            dir.top as f32,
+            (dir.right - dir.left) as f32,
+            (dir.bottom - dir.top) as f32,
+        ),
         9.33,
         false,
         if workdir_link_clickable(item) {
@@ -478,7 +517,7 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
     }
     let start = 11.0 + super::effects::vehicle(g, view, t.unwrap_or_default());
     let width = (dir.left as f32 - start - 3.0).max(1.0);
-    let area = rect(start, 86.0, width, 19.0);
+    let area = rect(start, FOOTER_TOP as f32, width, ROW_HEIGHT as f32);
     label(
         &footer,
         area,
@@ -491,4 +530,56 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
         draw_shimmer_text_gdiplus(g, &footer, area, t, fmt);
     }
     GdipDeleteStringFormat(fmt);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn collapsed_card_draws_three_complete_lines_above_activity() {
+        let mut token = 0;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { GdiplusStartup(&mut token, &input, null_mut()) }.0,
+            0
+        );
+        let app = OverlayApp::new("preview.json".into());
+        let mut item = json!({
+            "id": "card", "status": "tool", "title": "会话",
+            "presentation": {"body": "第一行正文\n第二行正文", "rows": [{"text": "活动详情"}]}
+        });
+        let mut two_lines = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        let mut three_lines = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        let mut overflowing = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        unsafe {
+            two_lines.paint(|graphics| draw(graphics, &item, &app));
+            item["presentation"]["body"] = json!("第一行正文\n第二行正文\n第三行正文");
+            three_lines.paint(|graphics| draw(graphics, &item, &app));
+            item["presentation"]["body"] = json!("第一行正文\n第二行正文\n第三行正文\n第四行不应露出");
+            overflowing.paint(|graphics| draw(graphics, &item, &app));
+            GdiplusShutdown(token);
+        }
+
+        let activity = feed_button(false);
+        let start = (BODY_TOP + 26) as usize * WINDOW_WIDTH as usize;
+        let end = activity.top as usize * WINDOW_WIDTH as usize;
+        assert_ne!(two_lines.pixels[start..end], three_lines.pixels[start..end]);
+        assert_eq!(two_lines.pixels[end..], three_lines.pixels[end..]);
+        // An ellipsis can change the third line horizontally, but must not add a row of ink.
+        let last_ink_row = |frame: &surface::Surface| {
+            (BODY_TOP as usize..activity.top as usize).rev().find(|y| {
+                let start = y * WINDOW_WIDTH as usize + 11;
+                let row = start..start + 402;
+                frame.pixels[row.clone()] != two_lines.pixels[row]
+            })
+        };
+        assert_eq!(last_ink_row(&overflowing), last_ink_row(&three_lines));
+        assert!(activity.bottom <= footer_bounds(&item).top);
+        assert!(footer_bounds(&item).bottom < CARD_HEIGHT);
+    }
 }

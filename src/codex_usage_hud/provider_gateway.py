@@ -109,16 +109,30 @@ def canonical_thread_id(value: object) -> str:
         return ""
 
 
-def request_thread_id(headers: Mapping) -> str:
+def request_thread_id(headers: Mapping, client_metadata: Mapping | None = None) -> str:
     normalized = {str(key).lower(): value for key, value in headers.items()}
-    metadata = normalized.get("x-codex-turn-metadata", "")
-    try:
-        metadata = json.loads(str(metadata))
-    except ValueError:
-        metadata = {}
-    candidates = [metadata.get("thread_id") if isinstance(metadata, dict) else None,
-                  normalized.get("session_id"), normalized.get("x-codex-thread-id")]
+    candidates = [normalized.get("session_id"), normalized.get("x-codex-thread-id")]
+    records = [normalized]
+    if client_metadata is not None:
+        records.append(client_metadata)
+        candidates.extend(client_metadata.get(key) for key in ("thread_id", "session_id"))
+    for record in records:
+        metadata = record.get("x-codex-turn-metadata", "")
+        try:
+            metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+        except ValueError:
+            continue
+        if isinstance(metadata, dict):
+            candidates.append(metadata.get("thread_id"))
     ids = {thread_id for value in candidates if (thread_id := canonical_thread_id(value))}
+    if client_metadata is not None:
+        # Detached memory requests can omit the thread and session fields.
+        # The native compatibility header still identifies its context window.
+        for record in records:
+            window = str(record.get("x-codex-window-id") or "")
+            owner, _, index = window.partition(":")
+            if index.isascii() and index.isdecimal() and (thread_id := canonical_thread_id(owner)):
+                ids.add(thread_id)
     if len(ids) > 1:
         raise ValueError("请求中的会话 ID 不一致，已停止路由。")
     return next(iter(ids), "")
@@ -395,7 +409,9 @@ def _inherit_copy_history(
         parent = _parent_thread_id(path, parent)
 
 
-def resolve_route(path: Path, headers: Mapping, *, generation: bool) -> dict:
+def resolve_route(
+    path: Path, headers: Mapping, *, generation: bool, memory_metadata: Mapping | None = None,
+) -> dict:
     from . import codex_provider_config as config
 
     info = gateway_info(path)
@@ -403,7 +419,7 @@ def resolve_route(path: Path, headers: Mapping, *, generation: bool) -> dict:
         if gateway_metadata(config._read_text_exact(path)):
             raise ValueError("Codex 配置已由其它工具修改，已停止 HUD 路由。请先解除其它工具的接管，再启动 HUD。")
         info = {"default_provider": _default_provider(path, "openai")}
-    thread_id = request_thread_id(headers)
+    thread_id = request_thread_id(headers, memory_metadata)
     if generation and not thread_id:
         raise ValueError("Codex 请求未携带会话 ID，无法安全选择供应商。")
     with _state_db(path) as db:
@@ -418,10 +434,13 @@ def resolve_route(path: Path, headers: Mapping, *, generation: bool) -> dict:
                     path, thread_id, include_fork=historical in {"", "unknown", PROVIDER_ID},
                 )
             inherited = _inherited_provider(db, path, thread_id, parent)
-            provider = inherited or (historical if historical != PROVIDER_ID else "") or info["default_provider"]
+            provider = inherited or (historical if historical != PROVIDER_ID else "")
+            if memory_metadata is not None and provider in {"", "unknown"}:
+                raise ValueError("无法确认后台请求的原会话供应商，已停止路由。")
+            provider = provider or info["default_provider"]
         definitions = config.read_provider_definitions(path)
         route = _provider_route(path, provider, definitions)
-        if generation and thread_id and not bound:
+        if generation and memory_metadata is None and thread_id and not bound:
             db.execute("INSERT INTO sessions VALUES (?, ?)", (thread_id, provider))
         force_fast = db.execute(
             "SELECT value FROM settings WHERE key = 'force_fast_requests'"
@@ -432,10 +451,10 @@ def resolve_route(path: Path, headers: Mapping, *, generation: bool) -> dict:
                 tier_row = db.execute("SELECT tier FROM request_service_tiers WHERE id = ?", (parent,)).fetchone()
             if tier_row is None and historical in {"", PROVIDER_ID}:
                 tier_row = db.execute("SELECT tier FROM request_service_tiers WHERE id = ''").fetchone()
-            if tier_row and generation:
+            if tier_row and generation and memory_metadata is None:
                 db.execute("INSERT INTO request_service_tiers VALUES (?, ?)", (thread_id, tier_row[0]))
         copy = db.execute("SELECT source_provider FROM copies WHERE id = ?", (thread_id,)).fetchone()
-        if thread_id and not copy and db.execute("SELECT 1 FROM copies LIMIT 1").fetchone():
+        if thread_id and memory_metadata is None and not copy and db.execute("SELECT 1 FROM copies LIMIT 1").fetchone():
             if bound:
                 parent = _parent_thread_id(path, thread_id)
             _inherit_copy_history(db, path, thread_id, provider, parent)
@@ -451,7 +470,7 @@ def resolve_route(path: Path, headers: Mapping, *, generation: bool) -> dict:
                 else tier_row[0] if tier_row else None
             ),
             "image_generation": {},
-            "foreign_history": bool(copy and copy[0] != provider)}
+            "foreign_history": bool(memory_metadata is None and copy and copy[0] != provider)}
 
 
 def image_sessions(path: Path | None = None) -> dict:
