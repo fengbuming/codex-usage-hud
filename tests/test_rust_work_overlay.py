@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from codex_usage_hud.desktop_overlay import _work_overlay_command
+from codex_usage_hud import desktop_overlay_setup
+from codex_usage_hud.desktop_overlay import DesktopWorkOverlay, _work_overlay_command
 from codex_usage_hud.desktop_overlay_setup import _rust_overlay_executable
 
 
@@ -16,10 +17,75 @@ def test_rust_work_overlay_command_uses_state_file_argument(tmp_path: Path) -> N
     ]
 
 
-def test_pyside_work_overlay_command_remains_default(tmp_path: Path) -> None:
+def test_default_work_overlay_command_on_windows(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+    state_path = tmp_path / "work-overlay-123-456.json"
+    assert _work_overlay_command(state_path) == [
+        str(_rust_overlay_executable()), "--state-file", str(state_path)
+    ]
+
+
+def test_pyside_work_overlay_command_can_be_selected(tmp_path: Path) -> None:
     state_path = tmp_path / "work-overlay-123-456.json"
 
-    command = _work_overlay_command(state_path)
+    command = _work_overlay_command(state_path, "pyside6")
 
     assert "--work-overlay-helper" in command
     assert str(state_path) in command
+
+
+def test_qt_free_windows_package_uses_rust_for_existing_pyside6_setting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(desktop_overlay_setup, "_pyside6_runtime_available", lambda **_: False)
+    bundled = tmp_path / "codex_usage_hud" / "bin" / desktop_overlay_setup.RUST_OVERLAY_EXECUTABLE
+    bundled.parent.mkdir(parents=True)
+    bundled.touch()
+
+    overlay = DesktopWorkOverlay(backend="pyside6", runtime_dir=lambda: tmp_path)
+    assert overlay.backend == "rust"
+    assert _work_overlay_command(overlay._state_path, overlay.backend)[0] == str(bundled)
+    dependency = desktop_overlay_setup._desktop_overlay_dependency_status("pyside6")
+    assert dependency["rustAvailable"]
+    assert not dependency["pyside6Selectable"]
+    assert dependency["selectedBackend"] == "rust"
+
+    monkeypatch.setattr(desktop_overlay_setup, "_pyside6_runtime_available", lambda **_: True)
+    assert DesktopWorkOverlay(backend="pyside6", runtime_dir=lambda: tmp_path).backend == "pyside6"
+
+
+def test_native_bubble_uses_shared_feed_and_palette() -> None:
+    from codex_usage_hud.ui.work_overlay.native import prepare_native_state
+    from codex_usage_hud.ui.work_overlay.theme import _completed_badge_palette
+
+    item = {
+        "id": "a", "sessionId": "a", "status": "tool", "clientKind": "cli",
+        "workdir": "E:/Project/codex-usage-hud", "profileName": "dev",
+        "outputSpeedMode": "measured", "outputTokensPerSecond": 31.7,
+        "lastText": "正在检查",
+        "activitySteps": [
+            {"title": "思考", "detail": "Setting up footer gradient"},
+            {"title": "执行命令", "toolName": "exec", "detail": "cargo test", "status": "running"},
+        ],
+    }
+    state = {"items": [item], "theme": {"accent": "#0099FF"}}
+    prepare_native_state(state)
+    view = state["items"][0]["presentation"]
+    assert view["footer"] == "Setting up footer gradient"
+    assert view["speed"] == "31.7 tok/s"
+    assert view["vehicle"]["key"] == "walk"
+    assert view["directory"] == "[dev] codex-usage-hud"
+    assert view["clickable"]
+    assert state["theme"]["badge"] == _completed_badge_palette({"accent": "#0099FF"})
+    assert "presentation" not in item
+
+
+def test_native_speed_art_covers_every_tier() -> None:
+    from codex_usage_hud.speed_title_model import SPEED_TITLE_STEPS
+    from codex_usage_hud.ui.work_overlay.native import _vehicle
+
+    for key, _, _ in SPEED_TITLE_STEPS:
+        assert all(part.get("commands") or part.get("circle") for part in _vehicle(key)["parts"])

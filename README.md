@@ -64,7 +64,7 @@ Renderer 模式通过 HUD 统一代理接管供应商。标题栏菜单为新会
 
 - Fast 开关：HUD 设置中的“强制启用 Fast”开启后，会启用请求代理，为所有会话的 HTTP Responses 请求设置 `service_tier=fast`；显式关闭后使用 `service_tier=default`，覆盖旧聊天、新聊天默认值和 Codex 配置中的 Fast 偏好。尚未保存过全局选择时，沿用各会话偏好和原始请求档位。实际档位和计费由上游决定，需要供应商渠道支持。
 - Renderer-only：Codex 暴露配置的本地 CDP target 时，HUD 直接显示在 Codex App 内部；HUD 存活期间新启动的 Codex 会按来源区分为直接接入或一次性 CDP 接管，已有/不明确的实例仍在右上角启动面板提供显式重启入口，不回退到 Qt/Tk 独立窗口。
-- PySide6 桌面会话气泡：源码 / pip 安装时可通过 `codex-usage-hud[desktop-overlay]` 启用桌面级方形运行气泡和完成态圆气泡；主 HUD 仍保持 renderer-only。
+- 桌面会话气泡：Windows 默认使用 Rust 原生 helper，显示方形运行卡片和圆形完成徽章。PySide6 可通过 `codex-usage-hud[desktop-overlay]` 安装；主 HUD 保持 renderer-only。
 - Windows CLI 会话气泡支持点击工作目录，恢复对应的 Windows Terminal 标签页或独立 PowerShell/cmd 窗口。HUD 启动的终端具有唯一标签，支持 `--no-daemon` 的 CLI 会采用独立后台，并在命令预览中显示该选项，以便准确核验会话归属。手动启动的 CLI 仅在归属可确认时跳转；共享后台、重复标签标题及 VS Code/WSL 终端无法确认时会提示。CLI 已退出时，可从会话管理中选择“在 CLI 中恢复”。
 - Codex 主题跟随：Renderer 模式优先跟随 live 主题；没有可用 CDP target 时会保留诊断，提示重新以调试端口启动 Codex App。
 - 实时 token 与金额：输入、缓存输入、输出、推理、合计、缓存率和实时 USD 估算同屏展示。
@@ -120,8 +120,8 @@ codex-hud --update
 
 当前发行策略：
 
-- 官方发布仍以 Windows 安装包为主，默认安装包不内置 PySide6 桌面气泡依赖。
-- 需要桌面会话气泡时，当前推荐源码 / pip 环境安装 `codex-usage-hud[desktop-overlay]`。
+- 官方 Windows 安装包内置 Rust 会话气泡，默认剔除 PySide6 和 shiboken6。
+- Windows 源码环境可构建 Rust helper。源码 / pip 环境也可安装 `codex-usage-hud[desktop-overlay]` 后选择 PySide6，macOS 使用此方式启用桌面气泡。
 - macOS 当前不发布安装包，只保留源码 / pip 路径和 `macOS Smoke` 代码级验证；详见 [docs/DESKTOP_OVERLAY_RELEASE_STRATEGY.md](docs/DESKTOP_OVERLAY_RELEASE_STRATEGY.md)。
 
 ## 数据位置
@@ -160,7 +160,7 @@ HUD 现在支持跟随 Codex App 当前主题，包含浅色/深色区分和 `Co
 
 ### 桌面会话气泡没有显示
 
-设置里的 `work_overlay_max_items` 表示 PySide6 桌面级会话气泡数量；设为 `0` 会关闭桌面气泡。未安装 `codex-usage-hud[desktop-overlay]` 时，renderer HUD 仍会正常运行，只会记录一次 `work_overlay_unavailable` 诊断。
+设置里的 `work_overlay_max_items` 控制桌面会话气泡数量，设为 `0` 会关闭桌面气泡。所选 helper 不可用时，renderer HUD 仍正常运行，并记录一次 `work_overlay_unavailable` 诊断。
 
 ### 会上传我的提示词或日志吗？
 

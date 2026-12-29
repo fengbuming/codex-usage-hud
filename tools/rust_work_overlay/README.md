@@ -10,4 +10,4 @@
 cargo build --release --manifest-path tools/rust_work_overlay/Cargo.toml
 ```
 
-HUD 设置的「气泡运行环境」可选择 Rust 原生或 PySide6。未构建的 Rust helper 会显示未就绪，Windows 打包会自动构建并附带 native helper。macOS 继续使用 PySide6。
+Windows 默认使用 Rust 原生气泡。打包时会自动构建并嵌入 helper，默认排除 PySide6 和 shiboken6。源码环境可在「气泡运行环境」选择已安装的 PySide6，macOS 继续使用 PySide6。

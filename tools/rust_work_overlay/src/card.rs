@@ -1,0 +1,494 @@
+use super::*;
+use std::ptr::null_mut;
+use windows::Win32::Graphics::GdiPlus::{
+    GdipSetClipRect, GdipSetStringFormatFlags, GdipSetStringFormatTrimming,
+    GdipStringFormatGetGenericTypographic, StringAlignmentFar, StringAlignmentNear,
+    StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter, StringTrimmingNone,
+};
+
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
+    RectF {
+        X: x,
+        Y: y,
+        Width: w,
+        Height: h,
+    }
+}
+
+pub(super) fn footer_bounds(item: &Value) -> RECT {
+    let label = directory(item);
+    let round = if uint_value(item, "roundIndex") > 0 {
+        26
+    } else {
+        0
+    };
+    let width = (label
+        .chars()
+        .map(|c| if c.is_ascii() { 6 } else { 10 })
+        .sum::<i32>()
+        + 4)
+    .clamp(4, 170);
+    local_rect(419 - round - width, 86, width, 19)
+}
+
+fn directory(item: &Value) -> String {
+    let name = first_non_empty(&item["presentation"], &["directory", "leaf"]);
+    if !name.is_empty() {
+        return name;
+    }
+    let name = first_non_empty(item, &["workdirName", "workdir"]);
+    name.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub(super) fn feed_button(expanded: bool) -> RECT {
+    if expanded {
+        local_rect(397, 36, 22, 19)
+    } else {
+        local_rect(371, 66, 48, 19)
+    }
+}
+
+pub(super) fn rest_buttons(item: &Value) -> Vec<(RECT, &Value)> {
+    let mut x = 11;
+    let actions = array_value(item, "restActions");
+    let mut result = Vec::new();
+    for action in actions.iter().take(6) {
+        let width = (string_value(action, "label")
+            .chars()
+            .map(|c| if c.is_ascii() { 6 } else { 11 })
+            .sum::<i32>()
+            + 16)
+            .clamp(32, 88);
+        let left = if bool_value(action, "primary") {
+            419 - width
+        } else {
+            let left = x;
+            x += width + 4;
+            left
+        };
+        result.push((local_rect(left, 77, width, 24), action));
+    }
+    result
+}
+
+pub(super) fn elapsed_text(item: &Value) -> String {
+    let start = positive_float(&item["presentation"], "start");
+    if start > 0.0 {
+        let seconds = (now_secs() - start).max(0.0) as u64;
+        return match seconds {
+            0..60 => format!("{seconds}s"),
+            60..3600 => format!("{}m{:02}s", seconds / 60, seconds % 60),
+            _ => format!(
+                "{}h{:02}m{:02}s",
+                seconds / 3600,
+                seconds / 60 % 60,
+                seconds % 60
+            ),
+        };
+    }
+    let value = string_value(item, "elapsedText");
+    let folded = value.to_ascii_lowercase();
+    for prefix in ["已处理", "worked for", "worked", "processed"] {
+        if folded.starts_with(prefix) {
+            let tail = &value[prefix.len()..];
+            return tail.trim_start_matches([' ', ':', '：']).to_string();
+        }
+    }
+    value
+}
+
+unsafe fn speed_width(
+    g: *mut GpGraphics,
+    format: *mut GpStringFormat,
+    text: &str,
+    size: f32,
+) -> f32 {
+    let mut family = null_mut();
+    if GdipCreateFontFamilyFromName(w!("Microsoft YaHei UI"), null_mut(), &mut family).0 != 0 {
+        return 0.0;
+    }
+    let mut font = null_mut();
+    let width = if GdipCreateFont(family, size, FontStyleBold.0, UnitPixel, &mut font).0 == 0 {
+        let width = gdip_measure_text_width(g, format, font, text).ceil() as f32;
+        GdipDeleteFont(font);
+        width
+    } else {
+        0.0
+    };
+    GdipDeleteFontFamily(family);
+    width
+}
+
+pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
+    let theme = app.state["theme"].as_object();
+    let view = &item["presentation"];
+    let style = view.as_object();
+    let status = string_value(item, "status");
+    let id = string_value(item, "id");
+    let accent = theme_color(
+        style,
+        "accent",
+        theme_color(theme, status_color_key(&status), "#F3D27A"),
+    );
+    let text = theme_color(theme, "text", "#DCE7F2");
+    let muted = theme_color(theme, "muted", "#8492A6");
+    let info = theme_color(theme, "info", "#9CCBFF");
+    let panel = mix_hex(
+        theme_color(theme, "requestPanelSurface", "#10161D"),
+        accent,
+        0.12,
+    );
+    let border = mix_hex(theme_color(theme, "panelBorder", "#263241"), accent, 0.40);
+    let expanded = app.expanded.contains(&id);
+    let edge = if expanded {
+        accent
+    } else {
+        theme_color(style, "border", &border)
+    };
+    gdip_draw_rounded_box(
+        g,
+        0.5,
+        0.5,
+        429.0,
+        109.0,
+        10.0,
+        gdip_color(theme_color(style, "panel", &panel)),
+        gdip_color(edge),
+    );
+    if bool_value(item, "current") {
+        let mut token = 0;
+        GdipSaveGraphics(g, &mut token);
+        GdipSetClipRect(g, 0.0, 0.0, 8.0, 110.0, CombineModeIntersect);
+        gdip_draw_rounded_box(
+            g,
+            1.0,
+            1.0,
+            428.0,
+            108.0,
+            9.0,
+            0,
+            gdip_color(theme_color(theme, "accent", accent)),
+        );
+        GdipRestoreGraphics(g, token);
+    }
+    let mut fmt = null_mut();
+    if GdipStringFormatGetGenericTypographic(&mut fmt).0 != 0 {
+        return;
+    }
+    GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+    GdipSetStringFormatTrimming(fmt, StringTrimmingEllipsisCharacter);
+    GdipSetStringFormatFlags(fmt, StringFormatFlagsNoWrap.0);
+    let label = |value: &str, area: RectF, size: f32, bold: bool, color: &str, align| {
+        GdipSetStringFormatAlign(fmt, align);
+        gdip_draw_text_in_rect(
+            g,
+            "Microsoft YaHei UI",
+            fmt,
+            value,
+            area,
+            size,
+            if bold { 1 } else { 0 },
+            color,
+        );
+    };
+    let rest = item["kind"] == "rest_reminder";
+    let mut title = string_value(view, "title");
+    if title.is_empty() {
+        title = elide(&string_value(item, "title"), 28)
+    }
+    let elapsed = elapsed_text(item);
+    if rest {
+        let extra = string_value(item, "headerElapsed");
+        if !extra.is_empty() {
+            title.push_str(&format!(" · {extra}"))
+        }
+    } else if !is_background_item(item)
+        && !bool_value(item, "systemNotice")
+        && !bool_value(item, "systemAction")
+    {
+        title = format!(
+            "{} | {title}",
+            if elapsed.is_empty() { "--" } else { &elapsed }
+        );
+    }
+    let speed = if rest {
+        string_value(item, "headerMeta")
+    } else if view.is_object() {
+        string_value(view, "speed")
+    } else if positive_float(item, "outputTokensPerSecond") > 0.0 {
+        format!("{} tok/s", rate_text(item, "outputTokensPerSecond"))
+    } else {
+        String::new()
+    };
+    let header_color = mix_hex(text, muted, 0.36);
+    let speed_size = if rest { 9.33 } else { 10.67 };
+    let speed_room = if speed.is_empty() {
+        0.0
+    } else {
+        speed_width(g, fmt, &speed, speed_size).clamp(1.0, 170.0) + 2.0
+    };
+    let room = if speed_room == 0.0 {
+        408.0
+    } else {
+        400.0 - speed_room
+    };
+    GdipSetStringFormatTrimming(fmt, StringTrimmingNone);
+    label(
+        &title,
+        rect(11.0, 9.0, room, 22.0),
+        12.0,
+        true,
+        theme_color(style, "headerInk", &header_color),
+        StringAlignmentNear,
+    );
+    label(
+        &speed,
+        rect(419.0 - speed_room, 9.0, speed_room, 22.0),
+        speed_size,
+        true,
+        if rest { muted } else { accent },
+        StringAlignmentFar,
+    );
+    GdipSetStringFormatTrimming(fmt, StringTrimmingEllipsisCharacter);
+    let body = view["body"]
+        .as_str()
+        .or_else(|| item["lastText"].as_str())
+        .unwrap_or_default();
+    if rest {
+        label(
+            body,
+            rect(11.0, 30.0, 408.0, 20.0),
+            10.67,
+            false,
+            text,
+            StringAlignmentNear,
+        );
+        label(
+            &string_value(item, "restHint"),
+            rect(11.0, 53.0, 408.0, 18.0),
+            9.33,
+            false,
+            muted,
+            StringAlignmentNear,
+        );
+        for (button, action) in rest_buttons(item) {
+            let primary = bool_value(action, "primary");
+            let fill = if primary {
+                accent
+            } else {
+                theme_color(style, "pill", &panel)
+            };
+            let area = rect(
+                button.left as f32,
+                button.top as f32,
+                (button.right - button.left) as f32,
+                24.0,
+            );
+            gdip_draw_rounded_box(
+                g,
+                area.X,
+                area.Y,
+                area.Width,
+                24.0,
+                7.0,
+                gdip_color(fill),
+                gdip_color(if primary { accent } else { edge }),
+            );
+            label(
+                &string_value(action, "label"),
+                area,
+                10.67,
+                true,
+                if primary {
+                    theme_color(theme, "surface", "#10161D")
+                } else {
+                    text
+                },
+                StringAlignmentCenter,
+            );
+        }
+        GdipDeleteStringFormat(fmt);
+        return;
+    }
+    if let Some(tide) = app.active_tide.get(&id) {
+        draw_active_card_tide_gdiplus(g, accent, tide);
+    }
+    let rows = array_value(view, "rows");
+    let mut saved = 0;
+    GdipSaveGraphics(g, &mut saved);
+    GdipSetClipRect(g, 11.0, 36.0, 408.0, 49.0, CombineModeIntersect);
+    if expanded {
+        for (i, row) in rows.iter().take(3).enumerate() {
+            label(
+                &string_value(row, "text"),
+                rect(
+                    11.0,
+                    36.0 + i as f32 * 16.0,
+                    if i == 0 { 384.0 } else { 408.0 },
+                    16.0,
+                ),
+                10.67,
+                false,
+                text,
+                StringAlignmentNear,
+            );
+        }
+    } else {
+        let height = if rows.is_empty() { 48.0 } else { 31.0 };
+        GdipSetStringFormatLineAlign(fmt, StringAlignmentNear);
+        GdipSetStringFormatFlags(fmt, 0);
+        if let Some((old, started)) = app.scroll.get(&id) {
+            let shift = 15.0 * ease_out_cubic(started.elapsed().as_secs_f64() / 0.18) as f32;
+            label(
+                old,
+                rect(11.0, 36.0 - shift, 402.0, height),
+                10.67,
+                false,
+                text,
+                StringAlignmentNear,
+            );
+            label(
+                body,
+                rect(11.0, 51.0 - shift, 402.0, height),
+                10.67,
+                false,
+                text,
+                StringAlignmentNear,
+            );
+        } else {
+            label(
+                if body.is_empty() && !rows.is_empty() {
+                    "等待输出"
+                } else {
+                    body
+                },
+                rect(11.0, 36.0, 402.0, height),
+                10.67,
+                false,
+                text,
+                StringAlignmentNear,
+            );
+        }
+        GdipSetStringFormatFlags(fmt, StringFormatFlagsNoWrap.0);
+        GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+        if let Some(row) = rows.last() {
+            let symbol = match row["kind"].as_str() {
+                Some("failed") => "×",
+                Some("wait") => "!",
+                _ => "…",
+            };
+            label(
+                symbol,
+                rect(11.0, 66.0, 16.0, 19.0),
+                10.67,
+                false,
+                info,
+                StringAlignmentCenter,
+            );
+            label(
+                &string_value(row, "text"),
+                rect(29.0, 66.0, 338.0, 19.0),
+                9.33,
+                false,
+                muted,
+                StringAlignmentNear,
+            );
+        }
+    }
+    GdipRestoreGraphics(g, saved);
+    if !rows.is_empty() {
+        let button = feed_button(expanded);
+        let area = rect(
+            button.left as f32,
+            button.top as f32,
+            (button.right - button.left) as f32,
+            19.0,
+        );
+        gdip_draw_rounded_box(
+            g,
+            area.X,
+            area.Y,
+            area.Width,
+            area.Height,
+            5.0,
+            0xff212121,
+            gdip_color(theme_color(theme, "panelBorder", "#323232")),
+        );
+        label(
+            if expanded { "↓" } else { "展开" },
+            area,
+            10.67,
+            true,
+            "#76B8F6",
+            StringAlignmentCenter,
+        );
+    }
+    let index = uint_value(item, "roundIndex");
+    if index > 0 {
+        let badge = view["round"].as_object();
+        gdip_draw_rounded_box(
+            g,
+            395.0,
+            86.0,
+            24.0,
+            18.0,
+            9.0,
+            gdip_color(theme_color(badge, "background", accent)),
+            gdip_color(theme_color(badge, "border", edge)),
+        );
+        label(
+            &index.to_string(),
+            rect(395.0, 86.0, 24.0, 18.0),
+            8.0,
+            true,
+            theme_color(badge, "text", "#10161D"),
+            StringAlignmentCenter,
+        );
+    }
+    let dir = footer_bounds(item);
+    label(
+        &directory(item),
+        rect(dir.left as f32, 86.0, (dir.right - dir.left) as f32, 19.0),
+        9.33,
+        false,
+        if workdir_link_clickable(item) {
+            info
+        } else {
+            theme_color(theme, "requestMuted", "#5E6A78")
+        },
+        StringAlignmentFar,
+    );
+    let mut footer = string_value(view, "footer");
+    if footer.is_empty() {
+        footer = first_non_empty(item, &["statusText", "statusLabel"])
+    }
+    let t = app
+        .shimmer
+        .get(&id)
+        .map(|start| start.elapsed().as_secs_f64());
+    if let Some(t) = t {
+        if let Some(rest) = footer.strip_prefix('⠋') {
+            let glyph =
+                ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][(t / 0.12) as usize % 10];
+            footer = format!("{glyph}{rest}");
+        }
+    }
+    let start = 11.0 + super::effects::vehicle(g, view, t.unwrap_or_default());
+    let width = (dir.left as f32 - start - 3.0).max(1.0);
+    let area = rect(start, 86.0, width, 19.0);
+    label(
+        &footer,
+        area,
+        10.67,
+        true,
+        theme_color(style, "footerInk", muted),
+        StringAlignmentNear,
+    );
+    if let Some(t) = t {
+        draw_shimmer_text_gdiplus(g, &footer, area, t, fmt);
+    }
+    GdipDeleteStringFormat(fmt);
+}

@@ -1748,7 +1748,7 @@ _TEXT_PREFIX = r"""
           display_mode: "renderer",
           work_overlay_max_items: 6,
           work_overlay_side: "right",
-          work_overlay_backend: "pyside6",
+          work_overlay_backend: desktopOverlayDependency().selectedBackend || "pyside6",
           pricing_url: "",
           budget_thresholds: [0.5, 0.8, 0.9, 1.0],
           weekly_adjustment_usd: 0,
@@ -1892,9 +1892,18 @@ _TEXT_PREFIX = r"""
         return raw && typeof raw === "object" ? raw : {};
       }
 
+      function selectedWorkOverlayBackend(settings = currentPayload()?.settings) {
+        const dependency = desktopOverlayDependency();
+        const backend = String(settings?.work_overlay_backend || dependency.selectedBackend || "pyside6").toLowerCase();
+        if (backend === "pyside6" && dependency.pyside6Selectable === false && dependency.rustAvailable) {
+          return "rust";
+        }
+        return backend;
+      }
+
       function desktopOverlayDependencyHtml(backendOverride = "") {
         const dependency = desktopOverlayDependency();
-        const selectedBackend = String(backendOverride || currentPayload()?.settings?.work_overlay_backend || "pyside6").toLowerCase();
+        const selectedBackend = backendOverride || selectedWorkOverlayBackend();
         const installed = !!dependency.installed;
         const rustAvailable = !!dependency.rustAvailable;
         const installing = !!dependency.installing;
@@ -4200,7 +4209,10 @@ _TEXT_PREFIX = r"""
           <option value="right" ${overlaySide === "right" ? "selected" : ""}>右侧</option>
           <option value="left" ${overlaySide === "left" ? "selected" : ""}>左侧</option>
         `;
-        const rustOverlayOptionDisabled = desktopOverlayDependency().rustAvailable ? "" : "disabled";
+        const overlayDependency = desktopOverlayDependency();
+        const rustOverlayOptionDisabled = overlayDependency.rustAvailable ? "" : "disabled";
+        const pysideOverlayOptionDisabled = overlayDependency.pyside6Selectable === false ? "disabled" : "";
+        const workOverlayBackend = selectedWorkOverlayBackend(settings);
         const weekdayOptions = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
           .map((label, index) => `<option value="${index}" ${Number(settings.weekly_reset_weekday) === index ? "selected" : ""}>${label}</option>`)
           .join("");
@@ -4240,8 +4252,8 @@ _TEXT_PREFIX = r"""
                 <label>气泡运行环境</label>
                 <div class="codex-usage-hud-overlay-runtime-row">
                   <select data-setting-key="work_overlay_backend" aria-label="气泡运行环境">
-                    <option value="rust" ${rustOverlayOptionDisabled} ${String(settings.work_overlay_backend || "pyside6") === "rust" ? "selected" : ""}>Rust 原生</option>
-                    <option value="pyside6" ${String(settings.work_overlay_backend || "pyside6") !== "rust" ? "selected" : ""}>PySide6</option>
+                    <option value="rust" ${rustOverlayOptionDisabled} ${workOverlayBackend === "rust" ? "selected" : ""}>Rust 原生</option>
+                    <option value="pyside6" ${pysideOverlayOptionDisabled} ${workOverlayBackend !== "rust" ? "selected" : ""}>PySide6</option>
                   </select>
                   <div data-desktop-overlay-dependency="true">${desktopOverlayDependencyHtml()}</div>
                   <label class="codex-usage-hud-overlay-side-control" title="选择会话进度气泡显示在屏幕哪一侧">
@@ -6401,7 +6413,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             workOverlaySelectableMax(),
           ),
           work_overlay_side: String(read("work_overlay_side") || settings.work_overlay_side || "right"),
-          work_overlay_backend: String(read("work_overlay_backend") || settings.work_overlay_backend || "pyside6"),
+          work_overlay_backend: String(read("work_overlay_backend") || selectedWorkOverlayBackend(settings)),
           pricing_url: String(settings.pricing_url || "").trim(),
           provider_settings: providerSettings,
           provider_order: draft.order,

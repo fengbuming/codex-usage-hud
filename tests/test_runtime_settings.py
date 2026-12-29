@@ -98,10 +98,11 @@ def test_overlay_side_save_uses_overlay_partial_domain() -> None:
     ) == {"settings", "overlay"}
 
 
-def test_overlay_backend_save_uses_overlay_partial_domain() -> None:
+def test_overlay_backend_save_uses_overlay_partial_domain(monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
     previous = UserConfig.defaults()
     current = UserConfig.from_dict(
-        {**previous.to_dict(), "work_overlay_backend": "rust"}
+        {**previous.to_dict(), "work_overlay_backend": "pyside6"}
     )
 
     assert "work_overlay_backend" in changed_config_keys(previous, current)

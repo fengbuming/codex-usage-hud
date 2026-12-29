@@ -2,17 +2,25 @@
 
 ## Current Decision
 
-The main HUD remains renderer-only. The Windows v1.4.0 installer also bundles
-the PySide6 Essentials dependencies for desktop work bubbles. Source / pip
-installations enable this helper with the desktop-overlay extra.
+The main HUD remains renderer-only. Windows installers use the bundled Rust
+helper for desktop work bubbles by default. PySide6 is available through the
+desktop-overlay extra in source and pip installations.
 
 ### Windows
 
 - Official release artifact remains the Windows installer:
   `codex-usage-hud-vX.Y.Z-windows-x64-setup.exe`
-- Windows release builds include PySide6 Essentials from the build environment;
-  unused Qt Addons are excluded by tools/build_exe.py.
-- Source / pip users install `codex-usage-hud[desktop-overlay]` for desktop bubbles.
+- `tools/build_exe.py` compiles the Rust helper with Cargo and embeds it in
+  the executable used by the installer. Default builds exclude PySide6 and
+  shiboken6.
+- Use `tools/build_exe.py --include-qt` to also bundle PySide6 Essentials,
+  then `tools/build_installer.py --skip-exe-build` to package that executable.
+- A Windows build with the Rust helper and without Qt uses Rust when older
+  settings select PySide6. A Qt-enabled build honors an explicit PySide6 choice.
+- Source users can build the Rust helper with
+  `cargo build --locked --release --manifest-path tools/rust_work_overlay/Cargo.toml`.
+  Source and pip users can install `codex-usage-hud[desktop-overlay]` and
+  select PySide6 in the HUD settings.
 
 ### macOS
 
@@ -48,8 +56,8 @@ It is **not** sufficient to claim:
 
 | Surface | Current status | PySide6 bundled by default | Notes |
 |---|---|---:|---|
-| Windows installer | supported | yes (Essentials) | official GitHub Release path |
-| Windows source / pip | supported | optional | install `.[desktop-overlay]` when needed |
+| Windows installer | supported | no | bundled Rust helper |
+| Windows source / pip | supported | optional | build the Rust helper in a source checkout or select PySide6 after installing the extra |
 | macOS source / pip | limited | optional | gated by CI smoke, not by real-device validation |
 | macOS installer | not supported | n/a | intentionally deferred |
 
@@ -71,16 +79,5 @@ It is **not** sufficient to claim:
 
 These are intentionally not decided in the current round:
 
-1. Expand the bundled Qt modules beyond the Essentials required by work bubbles.
-2. Publish a separate Windows overlay-enabled installer.
-3. Ship a macOS app bundle, installer, signing, or auto-update flow.
-4. Treat macOS desktop bubbles as officially validated without real-device testing.
-
-## Conditions To Revisit
-
-Revisit this strategy only if at least one of these becomes true:
-
-1. Users explicitly need desktop work bubbles from the packaged Windows installer.
-2. The project starts producing official macOS artifacts.
-3. A real Mac verification path becomes available and repeatable.
-4. PySide6 bundle size / startup cost is measured and considered acceptable.
+1. Ship a macOS app bundle, installer, signing, or auto-update flow.
+2. Treat macOS desktop bubbles as officially validated after real-device testing.

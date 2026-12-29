@@ -656,7 +656,7 @@ def _work_overlay_side_for_context(context: object) -> str:
 def _work_overlay_backend_for_context(context: object) -> str:
     config = getattr(context, "user_config", None)
     return normalize_work_overlay_backend(
-        getattr(config, "work_overlay_backend", "pyside6")
+        getattr(config, "work_overlay_backend", None)
     )
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import (
@@ -76,23 +75,15 @@ from .model import (
     _item_is_system_notice,
     _matched_overlay_item_records,
     _next_stable_current_session_id,
-    _overlay_activity_step_texts,
-    _overlay_activity_steps,
-    _overlay_activity_tooltip,
     _overlay_feed_active,
     _overlay_feed_spinner_frame,
     _overlay_footer_selection,
-    _overlay_execution_body_active,
-    _overlay_execution_group_title,
     _overlay_execution_rows,
-    _overlay_running_execution_title,
-    _overlay_title_is_active,
-    _overlay_title_is_elapsed,
     _overlay_item_is_stably_current,
-    _overlay_step_elapsed_seconds,
     _normalized_rest_reminder,
     _normalized_system_action,
     _normalized_system_notice,
+    activity_step_display_text,
     _ordered_overlay_items,
     _rest_reminder_overlay_item,
     _system_action_overlay_item,
@@ -270,78 +261,8 @@ class OverlayRenderingMixin:
         *,
         now: float | None = None,
     ) -> tuple[str, str]:
-        """Mirror the native task status, falling back to its reasoning title."""
         del record, now
-        native_title = _compact_work_text(
-            item.get("nativeCollapsedTitle") or item.get("collapsedTitle"),
-            240,
-        )
-        native_title_is_elapsed = _overlay_title_is_elapsed(native_title)
-        if native_title and not native_title_is_elapsed and _overlay_title_is_active(native_title):
-            tooltip = native_title
-            activity_tooltip = _overlay_activity_tooltip(item)
-            if activity_tooltip:
-                tooltip = f"{tooltip}\n{activity_tooltip}"
-            return native_title, tooltip
-        # Reasoning summaries are Codex's live task/progress label (the line
-        # above the concrete tools), including arbitrary localized wording.
-        # Keep them separate from command status and completed group headings.
-        for step in reversed(_overlay_activity_steps(item)):
-            if str(step.get("title") or "") == "思考" and not step.get("toolName"):
-                progress = _compact_work_text(step.get("detail"), 512)
-                if progress:
-                    return progress, "\n".join(filter(None, (progress, _overlay_activity_tooltip(item))))
-        texts = _overlay_activity_step_texts(item)
-        running_title = _overlay_running_execution_title(item)
-        if running_title and _overlay_feed_active(item) and _overlay_execution_body_active(item):
-            tooltip = running_title
-            activity_tooltip = _overlay_activity_tooltip(item)
-            if activity_tooltip:
-                tooltip = f"{tooltip}\n{activity_tooltip}"
-            return running_title, tooltip
-        if bool(item.get("collapsedDisclosureAmbiguous")):
-            return "", ""
-        if native_title and not native_title_is_elapsed:
-            tooltip = native_title
-            activity_tooltip = _overlay_activity_tooltip(item)
-            if activity_tooltip:
-                tooltip = f"{tooltip}\n{activity_tooltip}"
-            return native_title, tooltip
-        if not texts:
-            return "", ""
-        group_title = _overlay_execution_group_title(item)
-        if group_title and _overlay_feed_active(item) and _overlay_execution_body_active(item):
-            tooltip = group_title
-            activity_tooltip = _overlay_activity_tooltip(item)
-            if activity_tooltip:
-                tooltip = f"{tooltip}\n{activity_tooltip}"
-            return group_title, tooltip
-        kind, text = _overlay_footer_selection(item)
-        if not text:
-            return "", ""
-        if kind == "running":
-            steps = _overlay_activity_steps(item)
-            running = [
-                step
-                for step in steps
-                if str(step.get("status") or "").strip().lower() == "running"
-            ]
-            elapsed = (
-                _overlay_step_elapsed_seconds(
-                    running[-1],
-                    datetime.now().astimezone(),
-                )
-                if running
-                else 0
-            )
-            spinner = self._feed_spinner_glyph()
-            prefix = f"{spinner} " if spinner else ""
-            text = f"{prefix}{text} · {elapsed}s"
-        elif kind == "thinking":
-            spinner = self._feed_spinner_glyph()
-            prefix = f"{spinner} " if spinner else ""
-            text = f"{prefix}{text}"
-        return text, _overlay_activity_tooltip(item)
+        return activity_step_display_text(item, spinner=self._feed_spinner_glyph())
 
     def _feed_spinner_glyph(self) -> str:
         if not WORK_OVERLAY_FEED_SPINNER_ENABLED:

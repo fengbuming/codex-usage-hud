@@ -76,6 +76,10 @@ JSON_WRITE_REPLACE_DELAY_SECONDS = 0.01
 MAX_PRICING_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
+def default_work_overlay_backend() -> str:
+    return "rust" if sys.platform.startswith("win") else "pyside6"
+
+
 def _normalize_pricing_sync(value: Any) -> dict[str, Any]:
     defaults = {
         "enabled": True, "interval_hours": 4, "last_checked_at": "",
@@ -282,7 +286,7 @@ class UserConfig:
     display_mode: str = DEFAULT_DISPLAY_MODE
     work_overlay_max_items: int = DEFAULT_WORK_OVERLAY_MAX_ITEMS
     work_overlay_side: str = DEFAULT_WORK_OVERLAY_SIDE
-    work_overlay_backend: str = "pyside6"
+    work_overlay_backend: str = field(default_factory=default_work_overlay_backend)
     model_prices: dict[str, ModelPrice] = field(default_factory=default_model_prices)
     pricing_versions: tuple[PriceVersion, ...] = ()
     pricing_audit: tuple[PriceAuditRecord, ...] = ()
@@ -1390,8 +1394,11 @@ def normalize_work_overlay_side(value: Any) -> str:
 
 
 def normalize_work_overlay_backend(value: Any) -> str:
-    backend = str(value or "pyside6").strip().lower()
-    return backend if backend in {"pyside6", "rust"} else "pyside6"
+    default = default_work_overlay_backend()
+    backend = str(value or "").strip().lower()
+    if backend == "pyside6" or (backend == "rust" and default == "rust"):
+        return backend
+    return default
 
 
 def _extract_price_collection(value: Any) -> dict[str, ModelPrice]:

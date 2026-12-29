@@ -27,10 +27,12 @@ from . import (
 from .config import (
     DEFAULT_WORK_OVERLAY_MAX_ITEMS,
     DEFAULT_WORK_OVERLAY_SIDE,
+    normalize_work_overlay_backend,
     normalize_work_overlay_max_items,
     normalize_work_overlay_side,
     write_json_object,
 )
+from .desktop_overlay_setup import _effective_work_overlay_backend
 from .core import WorkStatusItem
 from .platforms.codex_theme import CodexThemeProbe
 from .platforms.file_watcher import FileChangeWatcher, FileWatchSpec
@@ -113,9 +115,10 @@ def _rust_runtime_available() -> bool:
         return False
 
 
-def _work_overlay_command(state_path: Path, backend: str = "pyside6") -> list[str]:
+def _work_overlay_command(state_path: Path, backend: str | None = None) -> list[str]:
     state_arg = str(state_path)
-    if str(backend).strip().lower() == "rust":
+    selected = _effective_work_overlay_backend() if backend is None else backend.strip().lower()
+    if selected == "rust":
         from .desktop_overlay_setup import _rust_overlay_executable
 
         return [str(_rust_overlay_executable()), "--state-file", state_arg]
@@ -168,7 +171,7 @@ def _stop_helper_process(process: subprocess.Popen[Any], *, timeout: float = 1.0
         return
 
 class DesktopWorkOverlay:
-    """Optional PySide6 primary-screen desktop overlay for work bubbles."""
+    """Optional primary-screen desktop overlay for work bubbles."""
 
     def __init__(
         self,
@@ -181,7 +184,7 @@ class DesktopWorkOverlay:
         diagnostic_sink: Callable[..., None] | None = None,
         runtime_available: Callable[[], bool] | None = None,
         state_path: Path | None = None,
-        backend: str = "pyside6",
+        backend: str | None = None,
     ) -> None:
         self._clock = clock or _SystemClock()
         self._runtime_dir = runtime_dir or _default_runtime_dir
@@ -189,7 +192,8 @@ class DesktopWorkOverlay:
             lambda stage, **fields: _append_renderer_diagnostic(stage, **fields)
         )
         self._runtime_available_probe = runtime_available or _pyside6_runtime_available
-        self.backend = "rust" if str(backend).strip().lower() == "rust" else "pyside6"
+        self._requested_backend = normalize_work_overlay_backend(backend)
+        self.backend = _effective_work_overlay_backend(self._requested_backend)
         self._custom_runtime_available_probe = runtime_available is not None
         self._producer_instance_id = str(uuid.uuid4())
         self._state_revision = 0
@@ -248,11 +252,13 @@ class DesktopWorkOverlay:
         backend: str | None = None,
     ) -> None:
         next_enabled = self.enabled if enabled is None else bool(enabled)
-        next_backend = (
-            self.backend
-            if backend is None
-            else ("rust" if str(backend).strip().lower() == "rust" else "pyside6")
+        requested_backend = (
+            self._requested_backend if backend is None else normalize_work_overlay_backend(backend)
         )
+        next_backend = self.backend
+        if requested_backend != self._requested_backend:
+            self._requested_backend = requested_backend
+            next_backend = _effective_work_overlay_backend(requested_backend)
         backend_changed = next_backend != self.backend
         if backend_changed:
             self.backend = next_backend
@@ -1204,6 +1210,10 @@ class DesktopWorkOverlay:
                 updated_at=self._clock.time(),
                 close=close,
             )
+            if self.backend == "rust" and not close:
+                from .ui.work_overlay.native import prepare_native_state
+
+                prepare_native_state(state_payload)
             overlay_state.write_state(
                 self._state_path,
                 state_payload,

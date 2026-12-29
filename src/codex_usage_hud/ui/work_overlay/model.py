@@ -1145,6 +1145,78 @@ def _overlay_footer_selection(item: Mapping[str, object]) -> tuple[str, str]:
     return "plain", texts[-1]
 
 
+def activity_step_display_text(item: Mapping[str, object], *, spinner: str) -> tuple[str, str]:
+    """Mirror the native task status, falling back to its reasoning title."""
+    native_title = _compact_work_text(
+        item.get("nativeCollapsedTitle") or item.get("collapsedTitle"),
+        240,
+    )
+    native_title_is_elapsed = _overlay_title_is_elapsed(native_title)
+    if native_title and not native_title_is_elapsed and _overlay_title_is_active(native_title):
+        tooltip = native_title
+        activity_tooltip = _overlay_activity_tooltip(item)
+        if activity_tooltip:
+            tooltip = f"{tooltip}\n{activity_tooltip}"
+        return native_title, tooltip
+    # Reasoning summaries are Codex's live task/progress label (the line
+    # above the concrete tools), including arbitrary localized wording.
+    # Keep them separate from command status and completed group headings.
+    for step in reversed(_overlay_activity_steps(item)):
+        if str(step.get("title") or "") == "思考" and not step.get("toolName"):
+            progress = _compact_work_text(step.get("detail"), 512)
+            if progress:
+                return progress, "\n".join(filter(None, (progress, _overlay_activity_tooltip(item))))
+    texts = _overlay_activity_step_texts(item)
+    running_title = _overlay_running_execution_title(item)
+    if running_title and _overlay_feed_active(item) and _overlay_execution_body_active(item):
+        tooltip = running_title
+        activity_tooltip = _overlay_activity_tooltip(item)
+        if activity_tooltip:
+            tooltip = f"{tooltip}\n{activity_tooltip}"
+        return running_title, tooltip
+    if bool(item.get("collapsedDisclosureAmbiguous")):
+        return "", ""
+    if native_title and not native_title_is_elapsed:
+        tooltip = native_title
+        activity_tooltip = _overlay_activity_tooltip(item)
+        if activity_tooltip:
+            tooltip = f"{tooltip}\n{activity_tooltip}"
+        return native_title, tooltip
+    if not texts:
+        return "", ""
+    group_title = _overlay_execution_group_title(item)
+    if group_title and _overlay_feed_active(item) and _overlay_execution_body_active(item):
+        tooltip = group_title
+        activity_tooltip = _overlay_activity_tooltip(item)
+        if activity_tooltip:
+            tooltip = f"{tooltip}\n{activity_tooltip}"
+        return group_title, tooltip
+    kind, text = _overlay_footer_selection(item)
+    if not text:
+        return "", ""
+    if kind == "running":
+        steps = _overlay_activity_steps(item)
+        running = [
+            step
+            for step in steps
+            if str(step.get("status") or "").strip().lower() == "running"
+        ]
+        elapsed = (
+            _overlay_step_elapsed_seconds(
+                running[-1],
+                datetime.now().astimezone(),
+            )
+            if running
+            else 0
+        )
+        prefix = f"{spinner} " if spinner else ""
+        text = f"{prefix}{text} · {elapsed}s"
+    elif kind == "thinking":
+        prefix = f"{spinner} " if spinner else ""
+        text = f"{prefix}{text}"
+    return text, _overlay_activity_tooltip(item)
+
+
 def _workdir_clickable_for_item(item: Mapping[str, object]) -> bool:
     if _item_is_cli(item):
         return bool(str(item.get("sessionId") or "").strip()) and not bool(item.get("isSubagent") or item.get("is_subagent"))
