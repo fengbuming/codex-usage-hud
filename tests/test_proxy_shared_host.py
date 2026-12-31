@@ -25,7 +25,7 @@ def test_group_hosts_two_authenticated_listeners_and_reuses_each(tmp_path, monke
 
 
 def test_new_endpoint_reuses_peer_process_without_launching_or_stopping_it(tmp_path, monkeypatch):
-    state = {'version': 4, 'control_token': 'test-only'}
+    state = {'version': service.PROTOCOL_VERSION, 'control_token': 'test-only'}
     monkeypatch.setattr(service, '_read_state', lambda *args: dict(state))
     monkeypatch.setattr(service, 'launch_helper', lambda *args, **kwargs: pytest.fail('must reuse peer'))
     class Probe:
@@ -40,7 +40,7 @@ def test_new_endpoint_reuses_peer_process_without_launching_or_stopping_it(tmp_p
             raise OSError('listener not started')
         if action == 'listen':
             attached.append(payload)
-        return {'version': 4, 'pid': 1234}
+        return {'version': service.PROTOCOL_VERSION, 'pid': 1234}
     monkeypatch.setattr(service.ProviderProxyServiceClient, '_call', call)
     client = service.ProviderProxyServiceClient(57324, state_path=tmp_path / 'two.json', peer=(57323, tmp_path / 'one.json'))
     client.ensure()
