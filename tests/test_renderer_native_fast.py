@@ -28,6 +28,8 @@ def test_force_fast_round_trips_and_updates_only_settings(tmp_path):
 
 
 def test_settings_checkbox_collects_force_fast_and_renderer_has_no_fast_switch():
+    backend_start = SETTINGS.index("      function desktopOverlayDependency()")
+    backend_end = SETTINGS.index("      function desktopOverlayDependencyHtml(", backend_start)
     setting_start = SETTINGS.index("      function forceFastSettingHtml(settings)")
     setting_end = SETTINGS.index("        function renderSettingsModal(", setting_start)
     collect_start = SETTINGS.index("      function collectSettingsForm()")
@@ -43,7 +45,8 @@ const settingsModalId = 'settings';
 let checkbox = {checked:true};
 global.document = {getElementById(){return {querySelector(selector){return selector.includes('force_fast_requests') ? checkbox : null;}};}};
 const hudSettingsFromPayload = ()=>settings, captureSettingsProviderForm=()=>{};
-""" + SETTINGS[setting_start:setting_end] + SETTINGS[collect_start:collect_end] + r"""
+const currentPayload = ()=>({settings});
+""" + SETTINGS[backend_start:backend_end] + SETTINGS[setting_start:setting_end] + SETTINGS[collect_start:collect_end] + r"""
 let html = forceFastSettingHtml(settings);
 assert.match(html, /data-setting-key="force_fast_requests"/);
 assert.match(html, /强制启用 Fast/);

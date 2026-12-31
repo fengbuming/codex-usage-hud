@@ -985,6 +985,50 @@ def test_mapping_save_requires_capability_without_stopping_v171_helper(tmp_path,
         assert config.read_provider_definitions(path)["demo"].background_model_mappings == mappings
 
 
+def test_add_provider_with_unchanged_mappings_does_not_require_proxy_upgrade(tmp_path, monkeypatch):
+    from codex_usage_hud import provider_gateway
+
+    path = tmp_path / "config.toml"
+    base = "https://demo.example/v1"
+    endpoint = "http://127.0.0.1:57324/codex_hud/v1"
+    mappings = {"gpt-6-luna": "other-luna"}
+    gateway_metadata = {"endpoint": endpoint, "token": "test-only", "default_provider": "demo"}
+    demo_section = config.with_proxy_metadata(
+        f'[model_providers.demo]\nbase_url = "{endpoint}"\nwire_api = "responses"\nenv_key = "DEMO_KEY"',
+        {"base_url": base, "gateway": True, "background_model_mappings": mappings},
+        "\n",
+    )
+    path.write_text(
+        f'{provider_gateway.MARKER}{json.dumps(gateway_metadata)}\n'
+        f'model_provider = "codex_hud"\n[model_providers.codex_hud]\nbase_url = "{endpoint}"\n'
+        f'{demo_section}\n',
+        encoding="utf-8",
+    )
+    relay = DetachedProviderProxyRelay(state_path=tmp_path / "relay.json")
+    monkeypatch.setattr(config, "provider_proxy_relay", relay)
+    monkeypatch.setattr(
+        relay, "require_background_model_mappings",
+        lambda _endpoint: pytest.fail("unchanged mappings must not require a proxy upgrade"),
+    )
+    env = {"DEMO_KEY": "existing-key"}
+    monkeypatch.setattr(config, "_user_environment_value", lambda name: env.get(name, ""))
+    monkeypatch.setattr(config, "_set_user_environment_value", env.__setitem__)
+    new_base = "https://new.example/v1"
+
+    config.save_provider_configs([
+        {"provider_id": "demo", "base_url": base, "env_key": "DEMO_KEY", "background_model_mappings": mappings},
+        {"provider_id": "new", "base_url": new_base, "env_key": "NEW_KEY", "api_key": "new-key",
+         "is_new": True, "use_proxy": False, "background_model_mappings": {}},
+    ], config_path=path)
+
+    definitions = config.read_provider_definitions(path)
+    assert definitions["demo"].background_model_mappings == mappings
+    assert definitions["new"].base_url == new_base
+    assert not definitions["new"].background_model_mappings
+    assert env["NEW_KEY"] == "new-key"
+    assert (tmp_path / "new.config.toml").read_text(encoding="utf-8") == 'model_provider = "new"\n'
+
+
 @pytest.mark.parametrize("chunk_size", [16384, 65536])
 def test_large_sse_completion_is_observed_independent_of_chunking(chunk_size):
     from codex_usage_hud.provider_proxy_diagnostics import SseDiagnostics

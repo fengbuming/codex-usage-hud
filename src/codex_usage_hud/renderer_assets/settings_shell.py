@@ -116,11 +116,12 @@ _TEXT_PREFIX = r"""
 
       function codexGatewayCommand(command) {
         const requestId = typedSettingsRequestId("provider-gateway");
+        const timeout = ["developmentReload", "privacyMaskingSet"].includes(command.action) ? 30000 : 15000;
         return new Promise((resolve, reject) => {
           const timer = window.setTimeout(() => {
             gatewayCommandRequests.delete(requestId);
             reject(new Error("代理操作尚未确认，请重试。"));
-          }, command.action === "developmentReload" ? 30000 : 15000);
+          }, timeout);
           gatewayCommandRequests.set(requestId, { resolve, reject, timer });
           if (!submitSettingsCommand({ ...command, requestId }, "", { preserveOverlay: true, quiet: true })) {
             window.clearTimeout(timer);
@@ -1748,6 +1749,7 @@ _TEXT_PREFIX = r"""
           display_mode: "renderer",
           work_overlay_max_items: 6,
           work_overlay_side: "right",
+          work_overlay_backend: desktopOverlayDependency().selectedBackend || "pyside6",
           pricing_url: "",
           budget_thresholds: [0.5, 0.8, 0.9, 1.0],
           weekly_adjustment_usd: 0,
@@ -1891,13 +1893,32 @@ _TEXT_PREFIX = r"""
         return raw && typeof raw === "object" ? raw : {};
       }
 
-      function desktopOverlayDependencyHtml() {
+      function selectedWorkOverlayBackend(settings = currentPayload()?.settings) {
         const dependency = desktopOverlayDependency();
+        const backend = String(settings?.work_overlay_backend || dependency.selectedBackend || "pyside6").toLowerCase();
+        if (backend === "pyside6" && dependency.pyside6Selectable === false && dependency.rustAvailable) {
+          return "rust";
+        }
+        return backend;
+      }
+
+      function desktopOverlayDependencyHtml(backendOverride = "") {
+        const dependency = desktopOverlayDependency();
+        const selectedBackend = backendOverride || selectedWorkOverlayBackend();
         const installed = !!dependency.installed;
+        const rustAvailable = !!dependency.rustAvailable;
         const installing = !!dependency.installing;
         const requiresRestart = !!dependency.requiresRestart;
         const canInstall = !!dependency.canInstall;
         const version = String(dependency.version || "").trim();
+        if (selectedBackend === "rust") {
+          return `
+            <div class="codex-usage-hud-overlay-dependency" data-installed="${rustAvailable}" title="Rust 原生会话气泡">
+              <span class="codex-usage-hud-overlay-dependency-state">${rustAvailable ? "已就绪" : "未构建"}</span>
+              <span class="codex-usage-hud-overlay-dependency-version">Rust 原生</span>
+            </div>
+          `;
+        }
         if (installed) {
           return `
             <div class="codex-usage-hud-overlay-dependency" data-installed="true" title="保存后显示方形进度气泡；会话完成后收起为圆形总结。">
@@ -1935,8 +1956,10 @@ _TEXT_PREFIX = r"""
       }
 
       function syncDesktopOverlayDependency() {
-        const node = document.querySelector(`#${settingsModalId} [data-desktop-overlay-dependency="true"]`);
-        if (node) node.innerHTML = desktopOverlayDependencyHtml();
+        const modal = document.getElementById(settingsModalId);
+        const node = modal?.querySelector('[data-desktop-overlay-dependency="true"]');
+        const backend = modal?.querySelector('[data-setting-key="work_overlay_backend"]')?.value || "";
+        if (node) node.innerHTML = desktopOverlayDependencyHtml(backend);
       }
 
       function updateStateFromPayload(payload) {
@@ -4118,6 +4141,9 @@ _TEXT_PREFIX = r"""
           for (const layer of preservedSecondaryLayers) nextDialog.appendChild(layer);
         }
         modal.hidden = false;
+        const overlayBackendSelect = nextDialog?.querySelector('[data-setting-key="work_overlay_backend"]');
+        overlayBackendSelect?.addEventListener("change", syncDesktopOverlayDependency);
+        syncDesktopOverlayDependency();
         if (activeTab === "settings") {
           syncSettingsProviderTabNavigation(nextDialog);
           revealSettingsProviderTab(nextDialog?.querySelector('[data-provider-tab="true"][aria-selected="true"]'));
@@ -4184,6 +4210,10 @@ _TEXT_PREFIX = r"""
           <option value="right" ${overlaySide === "right" ? "selected" : ""}>右侧</option>
           <option value="left" ${overlaySide === "left" ? "selected" : ""}>左侧</option>
         `;
+        const overlayDependency = desktopOverlayDependency();
+        const rustOverlayOptionDisabled = overlayDependency.rustAvailable ? "" : "disabled";
+        const pysideOverlayOptionDisabled = overlayDependency.pyside6Selectable === false ? "disabled" : "";
+        const workOverlayBackend = selectedWorkOverlayBackend(settings);
         const weekdayOptions = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
           .map((label, index) => `<option value="${index}" ${Number(settings.weekly_reset_weekday) === index ? "selected" : ""}>${label}</option>`)
           .join("");
@@ -4222,6 +4252,10 @@ _TEXT_PREFIX = r"""
               <div class="codex-usage-hud-settings-field">
                 <label>气泡运行环境</label>
                 <div class="codex-usage-hud-overlay-runtime-row">
+                  <select data-setting-key="work_overlay_backend" aria-label="气泡运行环境">
+                    <option value="rust" ${rustOverlayOptionDisabled} ${workOverlayBackend === "rust" ? "selected" : ""}>Rust 原生</option>
+                    <option value="pyside6" ${pysideOverlayOptionDisabled} ${workOverlayBackend !== "rust" ? "selected" : ""}>PySide6</option>
+                  </select>
                   <div data-desktop-overlay-dependency="true">${desktopOverlayDependencyHtml()}</div>
                   <label class="codex-usage-hud-overlay-side-control" title="选择会话进度气泡显示在屏幕哪一侧">
                     <select data-setting-key="work_overlay_side" aria-label="气泡位置">${overlaySideOptions}</select>
@@ -6380,6 +6414,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             workOverlaySelectableMax(),
           ),
           work_overlay_side: String(read("work_overlay_side") || settings.work_overlay_side || "right"),
+          work_overlay_backend: String(read("work_overlay_backend") || selectedWorkOverlayBackend(settings)),
           pricing_url: String(settings.pricing_url || "").trim(),
           provider_settings: providerSettings,
           provider_order: draft.order,
@@ -8276,6 +8311,132 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             border-color: color-mix(in srgb, var(--accent, #7aa2ff) 65%, transparent);
             background: color-mix(in srgb, var(--accent, #7aa2ff) 18%, transparent);
           }
+          .codex-usage-hud-privacy-surface {
+            width: min(470px, calc(100vw - 32px));
+            max-height: calc(100vh - 32px);
+            overflow: auto;
+            padding: 22px;
+            border-radius: 16px;
+            font: 400 13px/1.5 system-ui, sans-serif;
+          }
+          .codex-usage-hud-privacy-surface .codex-usage-hud-provider-migrate-head strong {
+            font: 680 20px/1.3 system-ui, sans-serif;
+          }
+          .codex-usage-hud-privacy-intro {
+            margin: 7px 0 18px;
+            color: var(--text-secondary, #c7ced8);
+          }
+          .codex-usage-hud-privacy-main {
+            padding: 13px 14px;
+            border-radius: 11px;
+            border: 1px solid color-mix(in srgb, var(--border-subtle, #47505c) 74%, transparent);
+            background: color-mix(in srgb, var(--text-primary, #f2f4f7) 5%, transparent);
+          }
+          .codex-usage-hud-privacy-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            min-height: 40px;
+          }
+          .codex-usage-hud-privacy-row strong { font-weight: 650; }
+          .codex-usage-hud-privacy-row small,
+          .codex-usage-hud-privacy-state,
+          .codex-usage-hud-privacy-section p {
+            display: block;
+            color: var(--text-secondary, #c7ced8);
+            font: 400 12px/1.55 system-ui, sans-serif;
+          }
+          .codex-usage-hud-privacy-state { margin-top: 2px; }
+          .codex-usage-hud-privacy-main[data-enabled="true"] .codex-usage-hud-privacy-state {
+            color: var(--status-success, #5cdbad);
+          }
+          .codex-usage-hud-privacy-surface button.codex-usage-hud-privacy-switch {
+            --switch-width: 36px;
+            --switch-height: 22px;
+            --switch-thumb: 16px;
+            appearance: none;
+            position: relative;
+            display: block;
+            flex: 0 0 var(--switch-width);
+            width: var(--switch-width);
+            height: var(--switch-height);
+            min-height: 0;
+            padding: 0;
+            border: 0;
+            border-radius: 100px;
+            background: #626c7a;
+            cursor: pointer;
+            transition: background 160ms ease;
+          }
+          .codex-usage-hud-privacy-surface button[data-privacy-master] {
+            --switch-width: 52px;
+            --switch-height: 30px;
+            --switch-thumb: 24px;
+          }
+          .codex-usage-hud-privacy-switch::after {
+            content: "";
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            width: var(--switch-thumb);
+            height: var(--switch-thumb);
+            border-radius: 50%;
+            background: #fff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, .23);
+            transition: transform 160ms ease;
+          }
+          .codex-usage-hud-privacy-surface button.codex-usage-hud-privacy-switch[aria-checked="true"] {
+            background: #208965;
+          }
+          .codex-usage-hud-privacy-switch[aria-checked="true"]::after {
+            transform: translateX(calc(var(--switch-width) - var(--switch-thumb) - 6px));
+          }
+          .codex-usage-hud-privacy-switch:focus-visible,
+          .codex-usage-hud-privacy-section summary:focus-visible {
+            outline: 2px solid var(--accent, #7aa2ff);
+            outline-offset: 4px;
+          }
+          .codex-usage-hud-privacy-surface button:disabled {
+            cursor: default;
+            opacity: .55;
+          }
+          .codex-usage-hud-privacy-surface textarea,
+          .codex-usage-hud-privacy-surface pre {
+            box-sizing: border-box;
+            width: 100%;
+            padding: 8px 10px;
+            margin: 4px 0;
+            border: 1px solid var(--border-subtle, #47505c);
+            border-radius: 7px;
+            background: color-mix(in srgb, var(--surface-elevated, #20252d) 82%, #080b10);
+            color: var(--text-primary, #f2f4f7);
+            font: inherit;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+          }
+          .codex-usage-hud-privacy-surface textarea { resize: vertical; }
+          .codex-usage-hud-privacy-surface pre { max-height: 120px; overflow: auto; }
+          .codex-usage-hud-privacy-section {
+            border-bottom: 1px solid color-mix(in srgb, var(--border-subtle, #47505c) 70%, transparent);
+          }
+          .codex-usage-hud-privacy-section summary {
+            padding: 12px 1px;
+            cursor: pointer;
+            font-weight: 600;
+          }
+          .codex-usage-hud-privacy-section summary::marker { color: var(--text-secondary, #c7ced8); }
+          .codex-usage-hud-privacy-section > div { padding: 0 2px 12px; }
+          .codex-usage-hud-privacy-section p { margin: 4px 0 7px; }
+          .codex-usage-hud-privacy-section [data-kind="error"] { color: var(--status-error, #ff8a8a); }
+          .codex-usage-hud-privacy-surface .codex-usage-hud-provider-migrate-actions { margin-top: 9px; }
+          @media (prefers-reduced-motion: reduce) {
+            .codex-usage-hud-privacy-surface button.codex-usage-hud-privacy-switch,
+            .codex-usage-hud-privacy-switch::after { transition: none; }
+          }
+          [data-codex-usage-hud-provider-switch-surface="true"] [data-codex-provider-privacy="true"][data-enabled="true"] small {
+            color: var(--status-success, #5cdbad);
+          }
           .codex-usage-hud-provider-migrate-spinner {
             display: inline-block;
             width: 11px;
@@ -8664,6 +8825,12 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
             </span>
             <span class="codex-usage-hud-provider-gateway-track" aria-hidden="true"></span>
           </button>
+          <button type="button" role="menuitem" tabindex="-1" data-codex-provider-privacy="true"
+            data-enabled="${gatewayActive && settings.provider_gateway?.privacy_masking?.enabled === true}"
+            aria-haspopup="dialog">
+            <span>出站文本脱敏</span>
+            <small>${gatewayActive ? (settings.provider_gateway?.privacy_masking?.enabled ? "已开启" : "已关闭") : "需启用代理"}</small>
+          </button>
           <div class="codex-usage-hud-provider-switch-divider" role="separator"></div>
         `;
         surface.innerHTML = gatewayRow + providers.map((provider) => {
@@ -8843,7 +9010,233 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         node.hidden = !message;
       }
 
-      function openCodexProviderGatewayDialog() {
+      async function openCodexProviderPrivacyDialog() {
+        const state = codexProviderGatewayDialogState;
+        if (state.busy) return;
+        ensureCodexCliQuickLaunchMenuStyle();
+        closeCodexProviderGatewayDialog();
+        const active = hudSettingsFromPayload()?.provider_gateway?.active === true;
+        const ruleRow = (name, label, description) => `
+          <div class="codex-usage-hud-privacy-row">
+            <span><strong id="codex-hud-privacy-${name}">${label}</strong><small>${description}</small></span>
+            <button type="button" class="codex-usage-hud-privacy-switch" data-privacy-rule="${name}" role="switch"
+              aria-labelledby="codex-hud-privacy-${name}" aria-checked="false" disabled></button>
+          </div>
+        `;
+        const layer = document.createElement("div");
+        layer.dataset.codexProviderGatewayLayer = "true";
+        layer.setAttribute("role", "dialog");
+        layer.setAttribute("aria-modal", "true");
+        layer.setAttribute("aria-labelledby", "codex-hud-privacy-title");
+        layer.innerHTML = `
+          <div class="codex-usage-hud-provider-migrate-surface codex-usage-hud-privacy-surface">
+            <div class="codex-usage-hud-provider-migrate-head">
+              <strong id="codex-hud-privacy-title">出站文本脱敏</strong>
+              <button type="button" data-privacy-dismiss aria-label="关闭">×</button>
+            </div>
+            <p class="codex-usage-hud-privacy-intro">经 HUD 代理发送的文字，会先在本机脱敏。</p>
+            <section class="codex-usage-hud-privacy-main" data-privacy-main>
+              <div class="codex-usage-hud-privacy-row">
+                <div>
+                  <strong id="codex-hud-privacy-master">自动脱敏</strong>
+                  <span class="codex-usage-hud-privacy-state" data-privacy-state role="status">正在读取…</span>
+                </div>
+                <button type="button" class="codex-usage-hud-privacy-switch" data-privacy-master role="switch"
+                  aria-labelledby="codex-hud-privacy-master" aria-checked="false" disabled></button>
+              </div>
+              ${active ? "" : `<div class="codex-usage-hud-provider-migrate-actions">
+                <button type="button" data-privacy-activate-gateway data-primary="true">开启 HUD 请求代理…</button>
+              </div>`}
+              <div class="codex-usage-hud-provider-gateway-status" data-codex-provider-gateway-status="true" role="status" aria-live="polite" hidden></div>
+            </section>
+            <details class="codex-usage-hud-privacy-section">
+              <summary>保护范围</summary>
+              <div>
+                ${ruleRow("secrets_enabled", "密码与密钥", "常见密码、API Key 和 Token")}
+                ${ruleRow("personal", "个人信息", "邮箱、手机号、有效身份证号和银行卡号")}
+                ${ruleRow("block_attachments", "拦截未经检查的附件", "关闭时，图片、音频和文件会原样发送；同一请求里的文字仍会脱敏。开启后，聊天历史中的附件也会触发拦截。")}
+                <p><label for="codex-hud-privacy-terms">自定义脱敏词</label><br>
+                  <span id="codex-hud-privacy-hint">填要隐藏的原文，每行一个，也可以用逗号分隔。</span></p>
+                <textarea id="codex-hud-privacy-terms" rows="3" maxlength="8192" aria-describedby="codex-hud-privacy-hint"
+                  placeholder="张小明&#10;Nightjar&#10;git.example.internal" spellcheck="false" autocomplete="off" disabled></textarea>
+                ${ruleRow("ignore_case", "忽略英文大小写", "Nightjar 也会匹配 NIGHTJAR")}
+                <div class="codex-usage-hud-provider-migrate-actions">
+                  <button type="button" data-privacy-save disabled>保存保护范围</button>
+                </div>
+                <p data-privacy-rules-status role="status" hidden></p>
+              </div>
+            </details>
+            <details class="codex-usage-hud-privacy-section">
+              <summary>试一试</summary>
+              <div>
+                <p>使用当前保护范围预览。测试文本只在本机处理。</p>
+                <textarea data-privacy-sample rows="3" maxlength="4000" aria-label="脱敏测试文本"
+                  placeholder="粘贴一段测试文字" spellcheck="false" autocomplete="off"></textarea>
+                <div class="codex-usage-hud-provider-migrate-actions">
+                  <button type="button" data-privacy-example>填入示例</button>
+                  <button type="button" data-privacy-preview disabled>预览脱敏</button>
+                </div>
+                <p data-privacy-preview-status role="status"></p>
+                <pre data-privacy-result hidden></pre>
+              </div>
+            </details>
+          </div>
+        `;
+        const find = (selector) => layer.querySelector(selector);
+        const master = find("[data-privacy-master]");
+        const main = find("[data-privacy-main]");
+        const status = find("[data-privacy-state]");
+        const save = find("[data-privacy-save]");
+        const rulesStatus = find("[data-privacy-rules-status]");
+        const preview = find("[data-privacy-preview]");
+        const previewStatus = find("[data-privacy-preview-status]");
+        const terms = find("#codex-hud-privacy-terms");
+        const sample = find("[data-privacy-sample]");
+        const output = find("[data-privacy-result]");
+        const switches = Array.from(layer.querySelectorAll("[data-privacy-rule]"));
+        let saved = null;
+        let pending = "";
+        let previewing = false;
+        const draft = () => ({
+          ...Object.fromEntries(switches.map((node) => [node.dataset.privacyRule, node.getAttribute("aria-checked") === "true"])),
+          terms: terms.value,
+        });
+        const dirty = () => saved && Object.entries(draft()).some(([key, value]) => value !== saved[key]);
+        const setDraft = (value) => {
+          for (const node of switches) node.setAttribute("aria-checked", String(value[node.dataset.privacyRule] === true));
+          terms.value = value.terms;
+        };
+        const updateControls = () => {
+          const enabled = active && saved?.enabled === true;
+          const locked = !saved || Boolean(pending);
+          master.setAttribute("aria-checked", String(enabled));
+          master.disabled = locked || !active;
+          main.dataset.enabled = String(enabled);
+          const labels = [
+            saved?.secrets_enabled ? "密码与密钥" : "",
+            saved?.personal ? "个人信息" : "",
+            saved?.terms ? "自定义词" : "",
+          ].filter(Boolean);
+          const coverage = labels.join("、") || "密码与密钥";
+          status.textContent = pending === "master" ? (enabled ? "正在关闭…" : "正在开启…")
+            : active ? (enabled ? `已开启 · 保护${coverage}` : `已关闭 · 开启后保护${coverage}`)
+            : "需要先开启 HUD 请求代理";
+          switches.forEach((node) => { node.disabled = locked; });
+          terms.disabled = locked;
+          save.disabled = locked || !dirty();
+          preview.disabled = locked || previewing || !sample.value.trim();
+        };
+        const clearPreview = () => {
+          output.hidden = true;
+          output.textContent = "";
+          previewStatus.textContent = "";
+        };
+        const persist = async (options, target) => {
+          if (!saved || state.busy) return;
+          const syncDraft = target === "rules" || !dirty();
+          state.busy = true;
+          pending = target;
+          updateControls();
+          const report = (message, kind = "") => {
+            if (!layer.isConnected) return;
+            if (target === "master") {
+              codexProviderGatewayDialogStatus(message, kind);
+            } else {
+              rulesStatus.textContent = message;
+              rulesStatus.hidden = !message;
+              rulesStatus.dataset.kind = kind;
+            }
+          };
+          report(target === "rules" ? "正在保存保护范围…" : "");
+          try {
+            const result = await codexGatewayCommand({ action: "privacyMaskingSet", ...options });
+            saved = { ...saved, ...options, ...result };
+            if (syncDraft) setDraft(saved);
+            const gateway = currentPayload()?.settings?.provider_gateway;
+            if (gateway) gateway.privacy_masking = result;
+            report(
+              target === "rules" ? "保护范围已保存。" : result.enabled ? "下一次经 HUD 代理发送的请求开始生效。" : "",
+            );
+          } catch (error) {
+            report(error.message, "error");
+          } finally {
+            state.busy = false;
+            pending = "";
+            updateControls();
+            if (layer.isConnected && target === "master") master.focus();
+          }
+        };
+        layer.addEventListener("click", (event) => {
+          if (event.target === layer || event.target?.closest?.("[data-privacy-dismiss]")) closeCodexProviderGatewayDialog();
+        });
+        find("[data-privacy-activate-gateway]")?.addEventListener("click", () => {
+          openCodexProviderGatewayDialog({ returnToPrivacy: true });
+        });
+        master.addEventListener("click", async () => {
+          if (master.disabled) return;
+          const { enabled, secrets_enabled, personal, ignore_case } = saved;
+          const useDefault = !enabled && !secrets_enabled && !personal && !saved.terms;
+          await persist({ enabled: !enabled, secrets_enabled: useDefault || secrets_enabled, personal, ignore_case }, "master");
+        });
+        save.addEventListener("click", async () => {
+          if (!save.disabled) await persist({ enabled: active && saved.enabled, ...draft() }, "rules");
+        });
+        switches.forEach((node) => {
+          node.addEventListener("click", () => {
+            node.setAttribute("aria-checked", String(node.getAttribute("aria-checked") !== "true"));
+            clearPreview();
+            updateControls();
+          });
+        });
+        terms.addEventListener("input", () => { clearPreview(); updateControls(); });
+        sample.addEventListener("input", () => { clearPreview(); updateControls(); });
+        find("[data-privacy-example]").addEventListener("click", () => {
+          sample.value = "请联系 Nightjar 项目组，邮箱 demo@example.com，DB_PASSWORD=sample-example-only";
+          clearPreview();
+          updateControls();
+          sample.focus();
+        });
+        preview.addEventListener("click", async () => {
+          if (preview.disabled) return;
+          const text = sample.value;
+          const options = draft();
+          const useDefault = !options.secrets_enabled && !options.personal && !options.terms.trim();
+          previewing = true;
+          updateControls();
+          previewStatus.textContent = "正在预览…";
+          try {
+            const result = await codexGatewayCommand({
+              action: "privacyMaskingPreview", ...options, secrets_enabled: useDefault || options.secrets_enabled, text,
+            });
+            if (sample.value !== text || Object.entries(draft()).some(([key, value]) => value !== options[key])) return;
+            output.textContent = result.text;
+            output.hidden = false;
+            previewStatus.textContent = result.hitCount ? `已替换 ${result.hitCount} 个不同的值${useDefault ? "（默认密码与密钥规则）" : ""}。`
+              : "没有命中当前保护范围。";
+          } catch (error) {
+            previewStatus.textContent = error.message;
+          } finally {
+            previewing = false;
+            updateControls();
+          }
+        });
+        document.body.appendChild(layer);
+        state.layer = layer;
+        find("[data-privacy-dismiss]").focus();
+        try {
+          const result = await codexGatewayCommand({ action: "privacyMaskingRead" });
+          saved = { ...result, terms: result.terms || "" };
+          setDraft(saved);
+          updateControls();
+        } catch (error) {
+          if (layer.isConnected) {
+            status.textContent = "无法读取脱敏设置";
+            codexProviderGatewayDialogStatus(error.message, "error");
+          }
+        }
+      }
+
+      function openCodexProviderGatewayDialog({ returnToPrivacy = false } = {}) {
         if (codexProviderGatewayDialogState.busy) return false;
         if (codexProviderSwitchMenuState.pendingRequestId) {
           showDefaultProviderSwitchFeedback("正在切换供应商，请完成后再切换代理。", true);
@@ -8859,6 +9252,7 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
         const enabled = !settings.provider_gateway?.active;
         const layer = document.createElement("div");
         layer.dataset.codexProviderGatewayLayer = "true";
+        layer.dataset.returnToPrivacy = String(returnToPrivacy);
         layer.setAttribute("role", "dialog");
         layer.setAttribute("aria-modal", "true");
         layer.setAttribute("aria-label", `${enabled ? "开启" : "关闭"} HUD 请求代理`);
@@ -8932,6 +9326,10 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           refreshCodexProviderRuntime().catch((error) => {
             console.warn("[Codex HUD] Gateway runtime refresh failed", error);
           });
+          if (layer.dataset.returnToPrivacy === "true" && result.gateway === true) {
+            void openCodexProviderPrivacyDialog();
+            return;
+          }
           showDefaultProviderSwitchFeedback(
             result.gateway === true
               ? "HUD 请求代理已开启，新会话将通过 HUD 转发。"
@@ -9656,6 +10054,14 @@ _TEXT_SUFFIX = r"""      // 状态栏是否正在展示一条「粘性错误」�
           return;
         }
         const providerSwitchItem = event.target?.closest?.('[data-codex-usage-hud-provider-switch="true"]');
+        const privacyItem = event.target?.closest?.('[data-codex-provider-privacy="true"]');
+        if (privacyItem && codexProviderSwitchMenuState.surface?.contains(privacyItem)) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeCodexProviderSwitchMenu();
+          void openCodexProviderPrivacyDialog();
+          return;
+        }
         const gatewayToggle = event.target?.closest?.('[data-codex-usage-hud-provider-gateway-toggle="true"]');
         if (gatewayToggle && codexProviderSwitchMenuState.surface?.contains(gatewayToggle)) {
           event.preventDefault();

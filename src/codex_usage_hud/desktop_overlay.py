@@ -27,10 +27,12 @@ from . import (
 from .config import (
     DEFAULT_WORK_OVERLAY_MAX_ITEMS,
     DEFAULT_WORK_OVERLAY_SIDE,
+    normalize_work_overlay_backend,
     normalize_work_overlay_max_items,
     normalize_work_overlay_side,
     write_json_object,
 )
+from .desktop_overlay_setup import _effective_work_overlay_backend
 from .core import WorkStatusItem
 from .platforms.codex_theme import CodexThemeProbe
 from .platforms.file_watcher import FileChangeWatcher, FileWatchSpec
@@ -104,8 +106,22 @@ def _pyside6_runtime_available() -> bool:
         return False
 
 
-def _work_overlay_command(state_path: Path) -> list[str]:
+def _rust_runtime_available() -> bool:
+    try:
+        from .desktop_overlay_setup import _rust_overlay_executable
+
+        return _rust_overlay_executable().is_file()
+    except OSError:
+        return False
+
+
+def _work_overlay_command(state_path: Path, backend: str | None = None) -> list[str]:
     state_arg = str(state_path)
+    selected = _effective_work_overlay_backend() if backend is None else backend.strip().lower()
+    if selected == "rust":
+        from .desktop_overlay_setup import _rust_overlay_executable
+
+        return [str(_rust_overlay_executable()), "--state-file", state_arg]
     if getattr(sys, "frozen", False):
         return [str(Path(sys.executable)), "--work-overlay-helper", "--work-overlay-state-file", state_arg]
     helper_python = Path(sys.executable)
@@ -132,8 +148,30 @@ def _windows_user_object_count(process: subprocess.Popen[Any]) -> int | None:
     except Exception:
         return None
 
+
+def _stop_helper_process(process: subprocess.Popen[Any], *, timeout: float = 1.0) -> None:
+    try:
+        process.wait(timeout=timeout)
+        return
+    except Exception:
+        pass
+    try:
+        process.terminate()
+    except Exception:
+        return
+    try:
+        process.wait(timeout=timeout)
+        return
+    except Exception:
+        pass
+    try:
+        process.kill()
+        process.wait(timeout=timeout)
+    except Exception:
+        return
+
 class DesktopWorkOverlay:
-    """Optional PySide6 primary-screen desktop overlay for work bubbles."""
+    """Optional primary-screen desktop overlay for work bubbles."""
 
     def __init__(
         self,
@@ -146,6 +184,7 @@ class DesktopWorkOverlay:
         diagnostic_sink: Callable[..., None] | None = None,
         runtime_available: Callable[[], bool] | None = None,
         state_path: Path | None = None,
+        backend: str | None = None,
     ) -> None:
         self._clock = clock or _SystemClock()
         self._runtime_dir = runtime_dir or _default_runtime_dir
@@ -153,6 +192,9 @@ class DesktopWorkOverlay:
             lambda stage, **fields: _append_renderer_diagnostic(stage, **fields)
         )
         self._runtime_available_probe = runtime_available or _pyside6_runtime_available
+        self._requested_backend = normalize_work_overlay_backend(backend)
+        self.backend = _effective_work_overlay_backend(self._requested_backend)
+        self._custom_runtime_available_probe = runtime_available is not None
         self._producer_instance_id = str(uuid.uuid4())
         self._state_revision = 0
         self._write_trace = RefreshDiagnosticTrace(_LOGGER, "work_overlay_state")
@@ -207,13 +249,28 @@ class DesktopWorkOverlay:
         enabled: bool | None = None,
         item_limit: int | None = None,
         side: str | None = None,
+        backend: str | None = None,
     ) -> None:
         next_enabled = self.enabled if enabled is None else bool(enabled)
+        requested_backend = (
+            self._requested_backend if backend is None else normalize_work_overlay_backend(backend)
+        )
+        next_backend = self.backend
+        if requested_backend != self._requested_backend:
+            self._requested_backend = requested_backend
+            next_backend = _effective_work_overlay_backend(requested_backend)
+        backend_changed = next_backend != self.backend
+        if backend_changed:
+            self.backend = next_backend
+            self._available = None
+            self._unavailable_reason = ""
         if item_limit is not None:
             self.item_limit = normalize_work_overlay_max_items(item_limit)
         if side is not None:
             self.side = normalize_work_overlay_side(side)
         self.enabled = next_enabled and self.item_limit > 0
+        if backend_changed and self._process is not None:
+            self._restart_for_backend_change()
         if (
             not self.enabled
             and self._system_action is None
@@ -798,13 +855,7 @@ class DesktopWorkOverlay:
         if process is not None or state_exists:
             self._write_state([], close=True)
         if process is not None:
-            try:
-                process.wait(timeout=1.0)
-            except Exception:
-                try:
-                    process.terminate()
-                except Exception:
-                    pass
+            _stop_helper_process(process)
         try:
             self._state_path.unlink()
         except OSError:
@@ -897,7 +948,7 @@ class DesktopWorkOverlay:
             helper_stderr = subprocess.DEVNULL
         try:
             self._process = subprocess.Popen(
-                _work_overlay_command(self._state_path),
+                _work_overlay_command(self._state_path, self.backend),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=helper_stderr,
@@ -922,7 +973,33 @@ class DesktopWorkOverlay:
             self._restart_blocked_until = (
                 self._clock.monotonic() + WORK_OVERLAY_RESTART_BACKOFF_SECONDS
             )
-            self._report_unavailable_once("unable to start PySide6 desktop overlay helper")
+            self._report_unavailable_once(
+                f"unable to start {self.backend} desktop overlay helper"
+            )
+
+    def _restart_for_backend_change(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        self._write_state([], close=True)
+        _stop_helper_process(process)
+        self._helper_started_at = 0.0
+        self._helper_started_monotonic = 0.0
+        self._last_helper_heartbeat_at = 0.0
+        self._last_state_signature = None
+        self._restart_blocked_until = 0.0
+        self._helper_rapid_exits.clear()
+        self._helper_breaker_until = 0.0
+        self._available = None
+        self._unavailable_reason = ""
+        if self._last_payload_items is not None:
+            self._write_state(
+                self._last_payload_items,
+                theme=self._last_theme_payload,
+                close=False,
+            )
+            self._maybe_start_helper(self._clock.monotonic())
 
     def _wait_for_helper_ready(self) -> bool:
         """Wait until the freshly spawned helper has rendered one state."""
@@ -1041,6 +1118,10 @@ class DesktopWorkOverlay:
         return self._runtime_available()
 
     def _runtime_available(self) -> bool:
+        if not self._custom_runtime_available_probe:
+            self._runtime_available_probe = (
+                _rust_runtime_available if self.backend == "rust" else _pyside6_runtime_available
+            )
         decision = overlay_supervision.probe_runtime_availability(
             cached=self._available,
             probe=self._runtime_available_probe,
@@ -1048,13 +1129,17 @@ class DesktopWorkOverlay:
         )
         self._available = decision.available
         self._unavailable_reason = decision.reason
+        if not decision.available and self.backend == "rust":
+            self._unavailable_reason = (
+                "Rust work-overlay helper is not installed in this build."
+            )
         return decision.available
 
     def _report_unavailable_once(self, reason: str) -> None:
         if self._unavailable_reported:
             return
         self._unavailable_reported = True
-        message = str(reason or "PySide6 desktop overlay is unavailable")
+        message = str(reason or f"{self.backend} desktop overlay is unavailable")
         _LOGGER.warning("work_overlay_unavailable reason=%s", message)
         try:
             self._diagnostic_sink("work_overlay_unavailable", reason=message)
@@ -1125,6 +1210,10 @@ class DesktopWorkOverlay:
                 updated_at=self._clock.time(),
                 close=close,
             )
+            if self.backend == "rust" and not close:
+                from .ui.work_overlay.native import prepare_native_state
+
+                prepare_native_state(state_payload)
             overlay_state.write_state(
                 self._state_path,
                 state_payload,

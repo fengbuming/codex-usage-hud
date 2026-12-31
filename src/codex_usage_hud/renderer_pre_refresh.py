@@ -461,7 +461,7 @@ class RendererPreRefreshExecutor:
             # The event bus can drain a batch while only one command is taken.
             # Schedule each response when its own command is executed.
             inputs.event_refresh_request.request_domains("backgroundUsage", force_fast=True)
-        if action in {"providerSetDefault", "providerBindSession", "providerPrepareExit", "providerGatewayToggle", "providerCompatibilityHelp", "developmentReload"}:
+        if action in {"providerSetDefault", "providerBindSession", "providerPrepareExit", "providerGatewayToggle", "providerCompatibilityHelp", "developmentReload", "privacyMaskingRead", "privacyMaskingPreview", "privacyMaskingSet"}:
             # Deliver the acknowledgement even when concurrent session/file
             # work still requires a full snapshot. Never leave the menu busy
             # solely because that work prevented partial-snapshot replacement.

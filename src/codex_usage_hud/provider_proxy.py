@@ -34,13 +34,18 @@ from .provider_proxy_diagnostics import (
     model_availability_error, sample_error_body, upstream_request_id,
 )
 from .provider_background_failures import record_background_failure
+from .provider_privacy import (
+    MASKED_BODY_LIMIT, UNCHECKED_ATTACHMENTS_HEADER, MaskedSse, PrivacyMaskingError, RequestMask,
+)
 
 MARKER = "# codex-hud-proxy: "
+PRIVACY_MASKING_CAPABILITY = "privacyAttachmentPolicySupported"
 _METADATA = re.compile(r"(?m)^# codex-hud-proxy: (.+)\r?$")
 _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                 "te", "trailer", "transfer-encoding", "upgrade"}
 _LOGGER = logging.getLogger(__name__)
 _ROUTE_FIELDS = ("base_url", "enabled", "port", "model", "models", "background_model_mappings")
+_MEMORY_TASKS = frozenset({"memory_extraction", "memory_consolidation"})
 _MAPPABLE_BACKGROUND_SOURCES = frozenset({
     "thread_title", "thread_description", "thread_summary", "memory_extraction",
     "memory_consolidation", "ambient_suggestions", "commit_message", "pull_request_message",
@@ -55,7 +60,7 @@ _MAPPABLE_BACKGROUND_SOURCES = frozenset({
 _GATEWAY_PROTOCOL_HEADERS = {
     "accept", "accept-encoding", "accept-language", "content-type", "user-agent",
     "originator", "version", "client-version", "openai-beta", "session_id",
-    "conversation_id", "x-codex-thread-id", "x-codex-turn-metadata",
+    "conversation_id", "x-codex-thread-id", "x-codex-turn-metadata", "x-codex-window-id",
     "x-codex-turn-state", "x-codex-beta-features", "x-codex-parent-thread-id",
     "x-openai-subagent", "x-client-request-id", "x-request-id", "traceparent", "tracestate",
     "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions",
@@ -148,12 +153,11 @@ def _background_request_task(body, headers: Mapping) -> str:
             return ""
         metadata = []
         for fields in (headers, client):
-            if metadata_key in fields:
-                entry = fields[metadata_key]
-                entry = json.loads(entry) if isinstance(entry, str) else entry
-                if not isinstance(entry, dict):
-                    return ""
-                metadata.append(entry)
+            entry = fields.get(metadata_key, {})
+            entry = json.loads(entry) if isinstance(entry, str) else entry
+            if not isinstance(entry, dict):
+                return ""
+            metadata.append(entry)
         kinds = {entry["request_kind"] for entry in metadata if entry.get("request_kind")}
         sources = {entry[key] for entry in [*metadata, client] for key in ("thread_source", "turn_trigger") if entry.get(key)}
         subagent = headers.get("x-openai-subagent") or client.get("x-openai-subagent")
@@ -164,8 +168,11 @@ def _background_request_task(body, headers: Mapping) -> str:
     if kinds == {"prewarm"} or body_field(body, "generate") is False:
         return "prewarm"
     if kinds == {"memory"}:
-        if len(sources) <= 1 and sources <= {"memory_extraction", "memory_consolidation"}:
-            return next(iter(sources), "memory_extraction")
+        memory_sources = sources & _MEMORY_TASKS
+        # A detached extraction can carry its original interactive source,
+        # but mixed source labels must not override an explicit conflict.
+        if sources == {"user"} or (len(memory_sources) <= 1 and sources == memory_sources):
+            return next(iter(memory_sources), "memory_extraction")
     elif kinds <= {"turn"} and len(sources) == 1 and sources <= _MAPPABLE_BACKGROUND_SOURCES:
         return next(iter(sources))
     return ""
@@ -185,6 +192,12 @@ def _observe_background_request(headers, body, route, request_id, *, forwarded_b
     thread_id = evidence[0] if evidence else ""
     turn_id = evidence[2] if evidence and len(evidence) >= 4 else ""
     owners = [evidence[4]] if evidence and len(evidence) == 5 else []
+    detached_owner = route.get("memory_owner")
+    if detached_owner:
+        owners.append(detached_owner)
+        # Keep the background event separate from the visible conversation
+        # even when Codex uses the visible conversation ID in its metadata.
+        thread_id = "" if thread_id == detached_owner else thread_id
     path = runtime_file_path("background-usage.sqlite3")
     if not path.is_file():
         return None
@@ -229,10 +242,10 @@ def _observe_background_request(headers, body, route, request_id, *, forwarded_b
             "started_at": int(time.time()),
             "session_ids_json": json.dumps(sorted(set(owners))),
         })
-        if evidence and feature != "prewarm":
+        if evidence and feature != "prewarm" and (thread_id or turn_id):
             store = BackgroundUsageStore(path)
             store.record_source_evidence(
-                evidence[0], feature, turn_id=turn_id,
+                thread_id, feature, turn_id=turn_id,
                 evidence_source=evidence[3] if len(evidence) >= 4 else "provider_prompt_signature",
                 session_id=evidence[4] if len(evidence) == 5 else "",
             )
@@ -410,7 +423,7 @@ def _source_evidence_from_request(
     if prewarm:
         feature = "prewarm"
     if kind == "memory":
-        if not turn_id or feature not in {"", "memory_extraction", "memory_consolidation"} or source == "user":
+        if not turn_id or feature not in {"", "memory_extraction", "memory_consolidation"}:
             return None
         if feature != "memory_consolidation":
             feature = "memory_extraction"
@@ -529,6 +542,11 @@ class ProviderProxyRelay:
             if path_id:
                 self.routes[path_id] = dict(metadata)
             self.config_paths.add(config_path)
+            if metadata.get("gateway_config"):
+                # This acknowledgement comes from the current request-handler
+                # generation, even when an older helper owns the HTTP listener.
+                metadata["privacyMaskingSupported"] = True
+                metadata[PRIVACY_MASKING_CAPABILITY] = True
             return f"http://127.0.0.1:{self.server.server_port}/{path_id or token}{upstream.path.rstrip('/')}"
 
     def config_base_url(self, metadata: dict, config_path: Path) -> str:
@@ -557,6 +575,10 @@ class ProviderProxyRelay:
 
     def require_background_model_mappings(self, gateway_endpoint: str = "") -> None:
         """An in-process relay already supports background model mappings."""
+
+    def require_privacy_masking(self, endpoint: str, metadata: dict, config_path: Path) -> None:
+        if self.route(metadata, config_path) != endpoint:
+            raise ValueError("无法确认当前 Codex 请求代理地址，未开启脱敏。")
 
     def _start(self) -> None:
         if self.server is not None:
@@ -665,18 +687,38 @@ class ProviderProxyRelay:
                     self.close_connection = True
                     return
                 gateway = bool(route.get("gateway_config"))
+                body_files = BodyFiles()
+                body = None
+                body_received = False
+                encoding = self.headers.get("Content-Encoding")
+                upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
                 if gateway:
-                    from .provider_gateway import resolve_route
+                    from .provider_gateway import request_thread_id, resolve_route
 
                     gateway_path = Path(route["gateway_config"])
                     try:
-                        route = resolve_route(
-                            gateway_path, self.headers,
-                            generation=(self.command == "POST" or self.headers.get("Upgrade", "").lower() == "websocket")
-                            and suffix.rstrip("/").endswith(("/responses", "/responses/compact")),
+                        request_path = suffix.rstrip("/")
+                        generation = (self.command == "POST" or upgrade) and ("/" + request_path).endswith(
+                            ("/responses", "/responses/compact")
                         )
+                        memory_metadata = None
+                        if (self.command == "POST" and not upgrade and request_path.endswith("/responses")
+                                and not request_thread_id(self.headers)):
+                            body = receive_body(self.rfile, self.headers, body_files)
+                            body_received = True
+                            if encoding:
+                                body = decode_body(body, encoding)
+                            task = _background_request_task(body, self.headers)
+                            if task in _MEMORY_TASKS:
+                                memory_metadata = body_field(body, "client_metadata", {})
+                        route = resolve_route(
+                            gateway_path, self.headers, generation=generation, memory_metadata=memory_metadata,
+                        )
+                        if memory_metadata is not None:
+                            route["memory_owner"] = route["thread_id"]
                     except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
                         self._send_relay_failure(exc, {"provider": "unresolved", "base_url": ""})
+                        body_files.close()
                         self.close_connection = True
                         return
                 upstream = urlsplit(route["base_url"])
@@ -704,8 +746,12 @@ class ProviderProxyRelay:
                 response = None
                 upstream_id = ""
                 upstream_response_received = False
-                body_files = BodyFiles()
                 try:
+                    mask = None
+                    if gateway and route.get("privacy_options") is not None:
+                        if upgrade:
+                            raise PrivacyMaskingError("开启文本脱敏时，请使用 HTTP Responses 传输。")
+                        mask = RequestMask(**route["privacy_options"], scope=route["thread_id"])
                     if route.get("enabled"):
                         cls = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
                         connection = cls("127.0.0.1", int(route["port"]), timeout=120)
@@ -729,7 +775,6 @@ class ProviderProxyRelay:
                                 self.will_close = False
 
                     connection.response_class = UnbufferedResponse
-                    upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
                     nominated = {x.strip().lower() for x in self.headers.get("Connection", "").split(",")}
                     headers = {k: v for k, v in self.headers.items()
                                if k.lower() not in _HOP_HEADERS | nominated | {"host", "content-length"}}
@@ -741,15 +786,16 @@ class ProviderProxyRelay:
                     headers["Host"] = upstream.netloc
                     if upgrade:
                         headers.update({"Connection": "Upgrade", "Upgrade": "websocket"})
-                    body = receive_body(self.rfile, self.headers, body_files)
+                    if not body_received:
+                        body = receive_body(self.rfile, self.headers, body_files)
                     request_path = urlsplit(target).path.rstrip("/")
                     observe_background = (
                         self.command == "POST" and not upgrade and request_path.endswith("/responses")
                     )
                     mappings = route.get("background_model_mappings") if observe_background else None
-                    encoding = self.headers.get("Content-Encoding")
                     if gateway and encoding:
-                        body = decode_body(body, encoding)
+                        if not body_received:
+                            body = decode_body(body, encoding)
                         headers = {k: v for k, v in headers.items() if k.lower() != "content-encoding"}
                     if gateway and body is not None and not any(key.lower() == "content-type" for key in headers):
                         headers["Content-Type"] = "application/json"
@@ -770,13 +816,14 @@ class ProviderProxyRelay:
                                     compaction_session = route.get("thread_id") or request_thread_id(self.headers)
                             except ValueError:
                                 pass
-                        if gateway and request_path.endswith("/responses") and not upgrade:
+                        detached_memory = bool(route.get("memory_owner"))
+                        if gateway and request_path.endswith("/responses") and not upgrade and not detached_memory:
                             from .provider_gateway import bind_image_draft
 
                             body = bind_image_draft(gateway_path, route, body)
-                        if gateway or not encoding:
+                        if (gateway or not encoding) and not detached_memory:
                             relay._report_source_evidence(self.headers, body)
-                        if gateway:
+                        if gateway and not detached_memory:
                             from .image_generation import image_request_mode
 
                             route["image_generation"] = image_request_mode(route, body)
@@ -785,7 +832,7 @@ class ProviderProxyRelay:
                                 raise ValueError("图片模型需要 HTTP Responses 请求，不支持 WebSocket 或上下文压缩。")
                             from .image_generation import serve_image_generation
 
-                            serve_image_generation(self, gateway_path, route, body)
+                            serve_image_generation(self, gateway_path, route, body, mask=mask)
                             return
                         original_body = mapping_body = body
                         if not gateway and observe_background and encoding:
@@ -814,10 +861,15 @@ class ProviderProxyRelay:
                             if upgrade and route.get("foreign_history"):
                                 raise ValueError("跨供应商副本需要 HTTP Responses 传输；请重新打开副本后重试。")
                             body = prepare_request_body(gateway_path, route, body)
-                            if not upgrade and request_path.endswith("/responses"):
+                            if not upgrade and request_path.endswith("/responses") and not detached_memory:
                                 from .provider_gateway import apply_request_service_tier
 
                                 body = apply_request_service_tier(body, route.get("service_tier_override"))
+                    if mask is not None:
+                        body = mask.mask_body(body)
+                        if mask.values:
+                            headers = {key: value for key, value in headers.items() if key.lower() != "accept-encoding"}
+                            headers["Accept-Encoding"] = "identity"
                     if observe_background:
                         forwarded_body = mapping_body if body is original_body else body
                         observation_path = _observe_background_request(
@@ -863,6 +915,9 @@ class ProviderProxyRelay:
                     connection.request(self.command, target or "/", body=body, headers=headers)
                     response = connection.getresponse()
                     upstream_id = upstream_request_id(response.headers)
+                    restoring = bool(mask and mask.values and response.status < 300)
+                    if restoring and str(response.getheader("Content-Encoding", "")).lower() not in {"", "identity"}:
+                        raise PrivacyMaskingError("供应商返回了无法还原的压缩回复。")
                     error_chunks = error_body_chunks(response) if response.status >= 400 and self.command != "HEAD" else None
                     sample = sample_error_body(error_chunks) if error_chunks is not None else b""
                     if error_chunks is not None:
@@ -874,12 +929,17 @@ class ProviderProxyRelay:
                     upstream_response_received = True
                     self.send_response_only(response.status, response.reason)
                     omitted = _HOP_HEADERS | {"content-length", HUD_REQUEST_HEADER.lower(), "x-codex-hud-upstream-request-id", "x-codex-hud-diagnostic"}
+                    omitted |= {UNCHECKED_ATTACHMENTS_HEADER.lower()}
                     if error_chunks is not None:
                         omitted |= {"content-encoding", "content-md5", "digest", "etag"}
+                    if restoring:
+                        omitted |= {"content-md5", "digest", "etag"}
                     for key, value in response.getheaders():
                         if key.lower() not in omitted:
                             self.send_header(key, value)
                     self.send_header(HUD_REQUEST_HEADER, self.hud_request_id)
+                    if mask and mask.unchecked_attachments:
+                        self.send_header(UNCHECKED_ATTACHMENTS_HEADER, "true")
                     if upstream_id:
                         self.send_header("X-Codex-Hud-Upstream-Request-Id", upstream_id)
                     if response.status >= 400:
@@ -923,20 +983,33 @@ class ProviderProxyRelay:
                                     "text/event-stream" in str(response.getheader("Content-Type", "")).lower()
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
+                                masked_sse = MaskedSse(mask) if restoring and sse else None
                                 capture = bytearray() if (
                                     on_completed and not sse and response.status < 300
                                     and str(response.getheader("Content-Encoding", "")).lower() in {"", "identity"}
                                 ) else None
+                                restored_body = bytearray() if restoring and not sse else None
                                 while data := response.read1(65536):
                                     if capture is not None:
                                         if len(capture) + len(data) <= 2 * 1024 * 1024:
                                             capture.extend(data)
                                         else:
                                             capture = None
-                                    self.wfile.write(sse.feed(data) if sse else data)
+                                    if restored_body is not None:
+                                        restored_body.extend(data)
+                                        if len(restored_body) > MASKED_BODY_LIMIT:
+                                            raise PrivacyMaskingError("脱敏回复超过 16 MiB 上限。")
+                                        continue
+                                    if sse:
+                                        data = sse.feed(data)
+                                    self.wfile.write(masked_sse.feed(data) if masked_sse else data)
                                     self.wfile.flush()
                                 if sse:
-                                    self.wfile.write(sse.finish())
+                                    tail = sse.finish()
+                                    self.wfile.write(masked_sse.feed(tail) + masked_sse.finish() if masked_sse else tail)
+                                    self.wfile.flush()
+                                if restored_body is not None:
+                                    self.wfile.write(mask.restore_json(bytes(restored_body)))
                                     self.wfile.flush()
                                 if capture:
                                     try:
@@ -945,7 +1018,17 @@ class ProviderProxyRelay:
                                         pass
                 except (OSError, ValueError, LookupError, sqlite3.Error, http.client.HTTPException) as exc:
                     if not upstream_response_received and not getattr(self, "hud_image_response_started", False):
-                        self._send_relay_failure(exc, route, upstream_id, response.status if response else None)
+                        if isinstance(exc, PrivacyMaskingError):
+                            payload = json.dumps({"error": {"message": str(exc), "type": "hud_privacy_masking"}}).encode()
+                            self.send_response_only(503, "Privacy masking unavailable")
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(payload)))
+                            self.send_header("Connection", "close")
+                            self.send_header(HUD_REQUEST_HEADER, self.hud_request_id)
+                            self.end_headers()
+                            self.wfile.write(payload)
+                        else:
+                            self._send_relay_failure(exc, route, upstream_id, response.status if response else None)
                     else:
                         _LOGGER.warning("provider_upstream_stream_failure %s error=%s", diagnostic_text(route, self.hud_request_id, upstream_id), type(exc).__name__)
                 finally:
@@ -1045,19 +1128,30 @@ class DetachedProviderProxyRelay(ProviderProxyRelay):
         self._service = None
         self._gateway_service = None
 
-    def route(self, metadata: dict, config_path: Path) -> str:
+    def _route_service(self, *, gateway: bool):
         from .provider_proxy_service import ProviderProxyServiceClient
         from .runtime_paths import runtime_file_path
 
-        with self.lock:
-            if self._service is None:
-                self._service = ProviderProxyServiceClient(
-                    self.port, state_path=self.state_path,
-                    on_evidence=self._deliver_source_evidence,
-                    peer=(self.port + 1, self.state_path.with_name("gateway-" + self.state_path.name)
-                          if self.state_path else runtime_file_path("provider-gateway-service.json")),
+        legacy_state = self.state_path or runtime_file_path("provider-proxy-service.json")
+        gateway_state = (self.state_path.with_name("gateway-" + self.state_path.name)
+                         if self.state_path else runtime_file_path("provider-gateway-service.json"))
+        if gateway:
+            if self._gateway_service is None:
+                self._gateway_service = ProviderProxyServiceClient(
+                    self.port + 1, state_path=gateway_state, on_evidence=self._deliver_source_evidence,
+                    peer=(self.port, legacy_state),
                 )
-            endpoint = self._service.route(metadata, config_path)
+            return self._gateway_service
+        if self._service is None:
+            self._service = ProviderProxyServiceClient(
+                self.port, state_path=legacy_state, on_evidence=self._deliver_source_evidence,
+                peer=(self.port + 1, gateway_state),
+            )
+        return self._service
+
+    def route(self, metadata: dict, config_path: Path) -> str:
+        with self.lock:
+            endpoint = self._route_service(gateway=False).route(metadata, config_path)
             self.config_paths.add(config_path)
             return endpoint
 
@@ -1076,6 +1170,15 @@ class DetachedProviderProxyRelay(ProviderProxyRelay):
         else:
             raise RuntimeError("无法确认统一代理监听端口。后台模型映射未保存。")
         client.ensure(require_background_mappings=True)
+
+    def require_privacy_masking(self, endpoint: str, metadata: dict, config_path: Path) -> None:
+        address = urlsplit(endpoint)
+        if address.hostname != "127.0.0.1" or address.port not in {self.port, self.port + 1}:
+            raise ValueError("无法确认当前 Codex 请求代理地址，未开启脱敏。")
+        with self.lock:
+            self._route_service(gateway=address.port == self.port + 1).require_privacy_masking(
+                endpoint, metadata, config_path,
+            )
 
     def activate(self, config_path: Path) -> None:
         from .provider_gateway import activate_gateway
@@ -1100,21 +1203,10 @@ class DetachedProviderProxyRelay(ProviderProxyRelay):
                         _LOGGER.warning("provider_legacy_route_restore_failed error=%s", type(exc).__name__)
 
     def gateway_route(self, metadata: dict, config_path: Path, *, minimum_version: int = 2) -> str:
-        from .provider_proxy_service import ProviderProxyServiceClient
-        from .runtime_paths import runtime_file_path
-
         # The legacy helper can keep servicing cached URLs and active streams.
         # A separate stable endpoint upgrades the protocol without killing it.
         with self.lock:
-            if self._gateway_service is None:
-                self._gateway_service = ProviderProxyServiceClient(
-                    self.port + 1,
-                    state_path=(self.state_path.with_name("gateway-" + self.state_path.name)
-                                if self.state_path else runtime_file_path("provider-gateway-service.json")),
-                    on_evidence=self._deliver_source_evidence,
-                    peer=(self.port, self.state_path or runtime_file_path("provider-proxy-service.json")),
-                )
-            return self._gateway_service.route(metadata, config_path, minimum_version=minimum_version)
+            return self._route_service(gateway=True).route(metadata, config_path, minimum_version=minimum_version)
 
     def close(self) -> None:
         with self.lock:

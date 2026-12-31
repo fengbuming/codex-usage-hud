@@ -302,6 +302,12 @@ TEXT = r"""
           #${rootId} .${requestClass} .codex-usage-hud-main[data-has-glyph="true"] {
             grid-template-columns: auto minmax(0, 1fr);
           }
+          #${rootId} .codex-usage-hud-request-speed {
+            display: inline-flex;
+            align-items: center;
+            justify-self: end;
+            gap: 4px;
+          }
           #${rootId} .codex-usage-hud-output-speed {
             display: inline-flex;
             align-items: center;
@@ -635,7 +641,7 @@ TEXT = r"""
             background: #a8f0d2;
             box-shadow: -8px 11px 0 -1px #8cc7ff, 7px 9px 0 -1px #c5b8ff;
           }
-          #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit {
+          #${rootId} .codex-usage-hud-background-notification:is([data-active="true"], [data-action="background-usage-open-ambient-collapsed"][data-visible="true"]) .codex-usage-hud-background-orbit {
             animation: codex-usage-hud-background-breathe 2.8s ease-in-out;
           }
           @keyframes codex-usage-hud-background-breathe {
@@ -643,28 +649,61 @@ TEXT = r"""
             15% { opacity: .62; }
             52% { transform: scale(1.16); opacity: 1; }
           }
-          #${rootId} .codex-usage-hud-background-ambient-shelf {
+          #${rootId} .codex-usage-hud-background-ambient-controls {
             position: fixed;
             z-index: 8;
             box-sizing: border-box;
             display: none;
-            align-items: center;
-            gap: 5px;
-            width: auto;
             height: 22px;
-            padding: 0 8px;
             border: 1px solid rgba(197, 184, 255, .24);
             border-radius: 12px;
             background: rgba(26, 25, 38, .84);
             color: #bdb6de;
-            font-size: 10px;
+            overflow: hidden;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-controls:not([hidden]) {
+            display: inline-flex;
+            animation: codex-usage-hud-background-pop .22s ease .24s both;
+          }
+          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-ambient-collapse) {
+            box-sizing: border-box;
+            border: 0;
+            background: transparent;
+            color: inherit;
             cursor: pointer;
             pointer-events: auto;
             -webkit-app-region: no-drag;
           }
-          #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]) {
+          #${rootId} .codex-usage-hud-background-ambient-shelf {
             display: inline-flex;
-            animation: codex-usage-hud-background-pop .22s ease .24s both;
+            align-items: center;
+            gap: 5px;
+            padding: 0 7px 0 8px;
+            border-radius: 10px 0 0 10px;
+            font: inherit;
+            font-size: 10px;
+            white-space: nowrap;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-collapse {
+            display: inline-grid;
+            place-items: center;
+            width: 22px;
+            padding: 0;
+            border-inline-start: 1px solid rgba(197, 184, 255, .16);
+            border-radius: 0 10px 10px 0;
+          }
+          #${rootId} .codex-usage-hud-background-ambient-collapse::before {
+            content: "";
+            box-sizing: border-box;
+            width: 6px;
+            height: 6px;
+            border-right: 1.5px solid currentColor;
+            border-bottom: 1.5px solid currentColor;
+            transform: translateY(-1px) rotate(45deg);
+          }
+          #${rootId} .codex-usage-hud-background-ambient-collapse:hover {
+            background: rgba(197, 184, 255, .13);
+            color: #f1eaff;
           }
           #${rootId} .codex-usage-hud-background-ambient-trace {
             display: none;
@@ -794,7 +833,7 @@ TEXT = r"""
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
           }
-          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
+          #${rootId} :is(.codex-usage-hud-background-ambient-shelf, .codex-usage-hud-background-ambient-collapse, .codex-usage-hud-background-notification, .codex-usage-hud-background-popover button):focus-visible {
             outline: 1px solid var(--codex-usage-hud-info);
             outline-offset: -2px;
           }
@@ -802,7 +841,7 @@ TEXT = r"""
             #${rootId} .codex-usage-hud-background-notification,
             #${rootId} .codex-usage-hud-background-notification[data-active="true"] .codex-usage-hud-background-orbit,
             #${rootId} .codex-usage-hud-background-ambient-trace[data-pulse="true"]:not([hidden]),
-            #${rootId} .codex-usage-hud-background-ambient-shelf[data-visible="true"]:not([hidden]),
+            #${rootId} .codex-usage-hud-background-ambient-controls:not([hidden]),
             #${rootId} .codex-usage-hud-background-popover {
               animation: none;
               transition: none;
@@ -3364,7 +3403,7 @@ TEXT = r"""
           #${rootId} .codex-usage-hud-overlay-runtime-row {
             min-width: 0;
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 72px;
+            grid-template-columns: 94px minmax(0, 1fr) 72px;
             gap: 6px;
             align-items: end;
           }

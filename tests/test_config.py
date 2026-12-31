@@ -684,6 +684,24 @@ class UserConfigStoreTests(unittest.TestCase):
             "left",
         )
 
+    def test_user_config_normalizes_work_overlay_backend(self) -> None:
+        for platform, default in (("win32", "rust"), ("darwin", "pyside6"), ("linux", "pyside6")):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                self.assertEqual(UserConfig.defaults().work_overlay_backend, default)
+                self.assertEqual(UserConfig.from_dict({}).work_overlay_backend, default)
+                self.assertEqual(
+                    UserConfig.from_dict({"work_overlay_backend": "invalid"}).work_overlay_backend,
+                    default,
+                )
+                self.assertEqual(
+                    UserConfig.from_dict({"work_overlay_backend": "rust"}).work_overlay_backend,
+                    default,
+                )
+                self.assertEqual(
+                    UserConfig.from_dict({"work_overlay_backend": "pyside6"}).work_overlay_backend,
+                    "pyside6",
+                )
+
     def test_display_mode_normalizes_legacy_modes_to_renderer(self) -> None:
         self.assertEqual(normalize_display_mode("auto"), "renderer")
         self.assertEqual(normalize_display_mode("qt"), "renderer")

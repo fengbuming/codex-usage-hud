@@ -207,7 +207,10 @@ TEXT = r"""
   function renderRestReminderBubble(root, reminder) {
     const bubble = root?.querySelector?.('[data-rest-reminder-bubble="true"]');
     if (!bubble) return false;
-    const fallback = desktopOverlayDependency().installed === false;
+    const overlayDependency = desktopOverlayDependency();
+    const nativeRustReady = String(currentPayload()?.settings?.work_overlay_backend || "pyside6") === "rust"
+      && overlayDependency.rustAvailable === true;
+    const fallback = overlayDependency.installed === false && !nativeRustReady;
     const visible = fallback && reminder?.bubbleVisible === true;
     bubble.dataset.visible = visible ? "true" : "false";
     if (!visible) {

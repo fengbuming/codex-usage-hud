@@ -62,6 +62,12 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Set up Rust for the Windows bubble helper
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -127,6 +133,10 @@ jobs:
 
       - name: Compile sources
         run: python -m compileall -q src tests tools
+
+      - name: Build native Rust bubble helper
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release --manifest-path tools/rust_work_overlay/Cargo.toml
 
       - name: Run portable test suite
         run: >-

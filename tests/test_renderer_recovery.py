@@ -367,8 +367,10 @@ def test_system_notice_is_non_interactive_and_has_its_own_projection() -> None:
     assert "action" not in item
 
 
-def test_system_notice_preserves_existing_items_and_overlay_process() -> None:
-    overlay = DesktopWorkOverlay(item_limit=2)
+@pytest.mark.parametrize("backend", ["pyside6", "rust"])
+def test_system_notice_preserves_existing_items_and_overlay_process(backend: str, monkeypatch) -> None:
+    monkeypatch.setattr("codex_usage_hud.config.default_work_overlay_backend", lambda: "rust")
+    overlay = DesktopWorkOverlay(item_limit=2, backend=backend)
     existing_items = [{"id": "cli-session", "status": "running"}]
     overlay._last_payload_items = existing_items
     helper = SimpleNamespace(poll=MagicMock(return_value=None))
@@ -392,7 +394,9 @@ def test_system_notice_preserves_existing_items_and_overlay_process() -> None:
         )
 
     payload = write_json.call_args.args[1]
-    assert payload["items"] == existing_items
+    (saved_item,) = payload["items"]
+    assert {key: value for key, value in saved_item.items() if key != "presentation"} == existing_items[0]
+    assert ("presentation" in saved_item) == (backend == "rust")
     assert payload["systemNotice"]["id"] == "renderer-recovery-notice"
     assert overlay._process is helper
 
@@ -433,8 +437,10 @@ def test_hung_notice_can_be_dismissed_without_hiding_next_incident(tmp_path, mon
         app.processEvents()
 
 
-def test_restart_action_reuses_notice_card_and_clears_after_attach() -> None:
-    overlay = DesktopWorkOverlay(item_limit=2)
+@pytest.mark.parametrize("backend", ["pyside6", "rust"])
+def test_restart_action_reuses_notice_card_and_clears_after_attach(backend: str, monkeypatch) -> None:
+    monkeypatch.setattr("codex_usage_hud.config.default_work_overlay_backend", lambda: "rust")
+    overlay = DesktopWorkOverlay(item_limit=2, backend=backend)
     existing_items = [{"id": "cli-session", "status": "running"}]
     helper = SimpleNamespace(poll=MagicMock(return_value=None))
     overlay._last_payload_items = existing_items
@@ -469,14 +475,16 @@ def test_restart_action_reuses_notice_card_and_clears_after_attach() -> None:
         )
 
         action_payload = write_json.call_args.args[1]
-        assert action_payload["items"] == existing_items
+        (saved_item,) = action_payload["items"]
+        assert {key: value for key, value in saved_item.items() if key != "presentation"} == existing_items[0]
+        assert ("presentation" in saved_item) == (backend == "rust")
         assert action_payload["systemNotice"] == {}
         assert action_payload["systemAction"]["id"] == "renderer-recovery-notice"
 
         assert overlay.clear_system_action()
         cleared_payload = write_json.call_args.args[1]
         assert cleared_payload["systemAction"] == {}
-        assert cleared_payload["items"] == existing_items
+        assert cleared_payload["items"] == action_payload["items"]
 
 
 def test_overlay_can_be_released_for_daemon_handoff_without_closing() -> None:

@@ -6043,7 +6043,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
             status_label="运行中",
             detail="正在处理",
         )
-        overlay = DesktopWorkOverlay(item_limit=2)
+        overlay = DesktopWorkOverlay(item_limit=2, backend="pyside6")
 
         with (
             patch("codex_usage_hud.desktop_overlay.importlib.util.find_spec", return_value=None),
@@ -6069,7 +6069,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            overlay = DesktopWorkOverlay(item_limit=2)
+            overlay = DesktopWorkOverlay(item_limit=2, backend="pyside6")
             overlay._state_path = root / "work-overlay-123-1.json"
             overlay._command_path = root / "work-overlay-123-1-commands.jsonl"
             fake_process = SimpleNamespace(

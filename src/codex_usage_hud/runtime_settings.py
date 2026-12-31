@@ -25,7 +25,9 @@ SESSION_INDEX_COMMANDS = frozenset(
     }
 )
 
-_OVERLAY_KEYS = frozenset({"work_overlay_max_items", "work_overlay_side"})
+_OVERLAY_KEYS = frozenset(
+    {"work_overlay_max_items", "work_overlay_side", "work_overlay_backend"}
+)
 _SESSION_ACTIVITY_KEYS = frozenset({"stop_hud_on_lock_screen"})
 _QUICK_LAUNCH_KEYS = frozenset({"quick_launch_providers"})
 _REST_KEYS = frozenset(
@@ -110,7 +112,7 @@ def partial_domains_for_command(
     # that closes the clone loading overlay.
     if action == "providerCloneSwitch":
         return {"settings"}
-    if action in {"providerSetDefault", "providerBindSession", "providerPrepareExit", "providerGatewayToggle", "providerCompatibilityHelp", "imageGenerationSet", "imageGenerationContext", "imageGenerationDraft", "fastRequestSet", "fastRequestForceSet"}:
+    if action in {"providerSetDefault", "providerBindSession", "providerPrepareExit", "providerGatewayToggle", "providerCompatibilityHelp", "imageGenerationSet", "imageGenerationContext", "imageGenerationDraft", "fastRequestSet", "fastRequestForceSet", "privacyMaskingSet", "privacyMaskingRead", "privacyMaskingPreview"}:
         return {"settings"}
     # Confirming an official price update changes pricing tables, but the
     # visible session snapshot already contains all usage data. Reapply the

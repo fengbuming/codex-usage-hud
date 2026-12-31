@@ -60,13 +60,15 @@ def test_provider_menu_renders_proxy_switch_row_first():
     end = TEXT.index("      function closeCodexProviderSwitchMenu()", start)
     run_js(r"""
 const assert = require('node:assert/strict');
-let gateway = false;
+let gateway = false, masking = false;
 const surface = {dataset: {}, style: {}, isConnected: true, scrollWidth: 200, setAttribute() {}};
 const label = {isConnected: true, dataset: {}, setAttribute() {},
   getBoundingClientRect() { return {left: 10, bottom: 30}; }};
 const codexProviderSwitchMenuState = {toggle: label, surface};
 const innerWidth = 1200, innerHeight = 800;
-function hudSettingsFromPayload() { return {default_provider: 'alpha', provider_gateway: {active: gateway}}; }
+function hudSettingsFromPayload() {
+  return {default_provider: 'alpha', provider_gateway: {active: gateway, privacy_masking: {enabled: masking}}};
+}
 function settingsProviderNames() { return ['alpha', 'beta']; }
 function codexProviderSwitchSessionContext() { return {provider: ''}; }
 function providerDisplayName(_s, p) { return p; }
@@ -79,10 +81,14 @@ assert(off.indexOf('data-codex-usage-hud-provider-gateway-toggle') < off.indexOf
 assert(off.includes('role="menuitemcheckbox"'));
 assert(off.includes('aria-checked="false"'));
 assert(off.includes('已关闭 · 直连供应商'));
+assert(off.includes('data-codex-provider-privacy="true"'));
+assert(off.includes('需启用代理'));
 gateway = true;
+masking = true;
 renderCodexProviderSwitchMenu();
 assert(surface.innerHTML.includes('aria-checked="true"'));
 assert(surface.innerHTML.includes('已开启 · HUD 统一转发'));
+assert.match(surface.innerHTML, /data-codex-provider-privacy="true"\s+data-enabled="true"/);
 """)
 
 
@@ -182,17 +188,133 @@ def test_menu_click_routes_proxy_row_to_dialog():
     end = TEXT.index("      function codexCliQuickLaunchProviderLabelState()", start)
     run_js(r"""
 const assert = require('node:assert/strict');
-let opened = 0, closed = 0;
+let opened = 0, privacy = 0, closed = 0, selectorKey = 'provider-gateway-toggle';
 const row = {dataset: {}};
 const codexCliQuickLaunchMenuState = {};
 const codexProviderSwitchMenuState = {surface: {contains(node) { return node === row; }}};
 const event = {preventDefault() {}, stopPropagation() {},
-  target: {closest(selector) { return selector.includes('provider-gateway-toggle') ? row : null; }}};
+  target: {closest(selector) { return selector.includes(selectorKey) ? row : null; }}};
 function codexCliQuickLaunchLayer() { return null; }
 function closeCodexProviderSwitchMenu() { closed++; }
 function openCodexProviderGatewayDialog() { opened++; }
+function openCodexProviderPrivacyDialog() { privacy++; }
 """ + TEXT[start:end] + r"""
 handleCodexCliQuickLaunchMenuClick(event);
 assert.equal(opened, 1);
 assert.equal(closed, 1);
+selectorKey = 'data-codex-provider-privacy';
+handleCodexCliQuickLaunchMenuClick(event);
+assert.equal(privacy, 1);
+assert.equal(opened, 1);
+assert.equal(closed, 2);
+""")
+
+
+def test_privacy_master_saves_immediately_and_keeps_preview_and_rules_separate():
+    start = TEXT.index("      function closeCodexProviderGatewayDialog(")
+    end = TEXT.index("      function openCodexProviderGatewayDialog(", start)
+    run_js(r"""
+const assert = require('node:assert/strict');
+const commands = [];
+const codexProviderGatewayDialogState = {layer: null, busy: false};
+const settings = {provider_gateway: {active: true}};
+let resolveWrite, rejectWrite, returnToPrivacy;
+function makeNode() {
+  return {dataset: {}, handlers: {}, attributes: {}, value: '', hidden: false,
+    addEventListener(name, fn) { this.handlers[name] = fn; }, focus() {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name]; }};
+}
+const switches = ['secrets_enabled', 'personal', 'ignore_case', 'block_attachments'].map(name => {
+  const node = makeNode();
+  node.dataset.privacyRule = name;
+  return node;
+});
+const controls = Object.fromEntries(
+  ['[data-privacy-master]', '[data-privacy-main]', '[data-privacy-state]', '[data-privacy-save]',
+   '[data-privacy-preview]', '[data-privacy-result]', '[data-privacy-example]', '[data-privacy-dismiss]',
+   '[data-privacy-preview-status]', '[data-privacy-rules-status]', '[data-privacy-sample]',
+   '[data-privacy-activate-gateway]', '#codex-hud-privacy-terms',
+   '[data-codex-provider-gateway-status="true"]'].map(name => [name, makeNode()]));
+const layer = Object.assign(makeNode(), {
+  remove() { this.isConnected = false; },
+  querySelector(name) { return controls[name]; },
+  querySelectorAll() { return switches; }
+});
+const document = {createElement() { return layer; }, body: {appendChild(node) { node.isConnected = true; }}};
+function ensureCodexCliQuickLaunchMenuStyle() {}
+function hudSettingsFromPayload() { return settings; }
+function currentPayload() { return {settings}; }
+function openCodexProviderGatewayDialog(options) { returnToPrivacy = options.returnToPrivacy; }
+async function codexGatewayCommand(command) {
+  commands.push(command);
+  if (command.action === 'privacyMaskingRead') return {terms: '', enabled: false, secrets_enabled: false, personal: false, ignore_case: false, block_attachments: false};
+  if (command.action === 'privacyMaskingPreview') return {text: '【已脱敏 1】', hitCount: 1};
+  return new Promise((resolve, reject) => { resolveWrite = resolve; rejectWrite = reject; });
+}
+""" + TEXT[start:end] + r"""
+(async () => {
+  const master = controls['[data-privacy-master]'];
+  const status = controls['[data-privacy-state]'];
+  const terms = controls['#codex-hud-privacy-terms'];
+  const save = controls['[data-privacy-save]'];
+  await openCodexProviderPrivacyDialog();
+  assert.match(layer.innerHTML, /data-privacy-master role="switch"/);
+  assert.match(layer.innerHTML, /每行一个，也可以用逗号分隔/);
+  assert.match(layer.innerHTML, /拦截未经检查的附件/);
+  assert.equal(master.disabled, false);
+  assert.equal(master.getAttribute('aria-checked'), 'false');
+  assert.match(status.textContent, /已关闭 · 开启后保护密码与密钥/);
+  let write = master.handlers.click();
+  assert.equal(commands[1].enabled, true);
+  assert.equal(commands[1].secrets_enabled, true);
+  assert.equal(commands[1].personal, false);
+  assert.equal(master.disabled, true);
+  assert.equal(master.getAttribute('aria-checked'), 'false');
+  rejectWrite(new Error('代理需要升级'));
+  await write;
+  assert.equal(master.disabled, false);
+  assert.match(controls['[data-codex-provider-gateway-status="true"]'].textContent, /代理需要升级/);
+  write = master.handlers.click();
+  resolveWrite({enabled: true});
+  await write;
+  assert.equal(master.getAttribute('aria-checked'), 'true');
+  assert.match(status.textContent, /已开启 · 保护密码与密钥/);
+  assert.equal(layer.isConnected, true);
+
+  controls['[data-privacy-example]'].handlers.click();
+  terms.value = 'NIGHTJAR';
+  terms.handlers.input();
+  switches[2].handlers.click();
+  await controls['[data-privacy-preview]'].handlers.click();
+  assert.equal(commands.at(-1).action, 'privacyMaskingPreview');
+  assert.equal(commands.at(-1).terms, 'NIGHTJAR');
+  assert.equal(commands.at(-1).ignore_case, true);
+  assert.match(commands.at(-1).text, /Nightjar/);
+  assert.equal(controls['[data-privacy-result]'].textContent, '【已脱敏 1】');
+  write = master.handlers.click();
+  assert.equal(commands.at(-1).enabled, false);
+  assert(!('terms' in commands.at(-1)), 'switching off must not commit the draft');
+  resolveWrite({enabled: false});
+  await write;
+  assert.equal(terms.value, 'NIGHTJAR');
+  assert.equal(master.getAttribute('aria-checked'), 'false');
+  switches[3].handlers.click();
+  write = save.handlers.click();
+  assert.equal(commands.at(-1).terms, 'NIGHTJAR');
+  assert.equal(commands.at(-1).block_attachments, true);
+  assert(!('text' in commands.at(-1)));
+  resolveWrite({enabled: false, termCount: 1});
+  await write;
+  assert.equal(save.disabled, true);
+  assert.equal(settings.provider_gateway.privacy_masking.termCount, 1);
+
+  settings.provider_gateway.active = false;
+  await openCodexProviderPrivacyDialog();
+  assert.equal(master.disabled, true);
+  assert.match(status.textContent, /需要先开启 HUD 请求代理/);
+  assert.match(layer.innerHTML, /开启 HUD 请求代理…/);
+  controls['[data-privacy-activate-gateway]'].handlers.click();
+  assert.equal(returnToPrivacy, true);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """)

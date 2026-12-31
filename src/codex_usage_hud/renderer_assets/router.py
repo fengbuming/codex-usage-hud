@@ -254,7 +254,7 @@ TEXT = r"""
     rootScope.listen(root, "pointerover", (event) => backgroundUsageDomain.backgroundPointerOver(root, event));
     rootScope.listen(root, "pointerout", (event) => backgroundUsageDomain.backgroundPointerOut(root, event));
     rootScope.listen(document, "pointerdown", (event) => {
-      if (!event.target?.closest?.('[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]')) {
+      if (!event.target?.closest?.('[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"], [data-action="background-usage-open-ambient-collapsed"], [data-action="background-usage-collapse-ambient"]')) {
         backgroundUsageDomain.closeSessionBackground(root);
         backgroundUsageDomain.closeAmbientBackground(root);
       }
@@ -833,6 +833,18 @@ TEXT = r"""
         event.preventDefault();
         event.stopPropagation();
         backgroundUsageDomain.toggleAmbientBackground(root, action);
+        return;
+      }
+      if (action.dataset.action === "background-usage-collapse-ambient") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.collapseAmbientBackground(root);
+        return;
+      }
+      if (action.dataset.action === "background-usage-open-ambient-collapsed") {
+        event.preventDefault();
+        event.stopPropagation();
+        backgroundUsageDomain.restoreCollapsedAmbientBackground(root);
         return;
       }
       if (action.dataset.action === "background-ambient-open-record") {

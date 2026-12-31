@@ -187,7 +187,7 @@ def _save_spooled_image(body, config_path, thread_id):
     return path.resolve()
 
 
-def serve_image_generation(handler, config_path: Path, route: dict, body: bytes | None) -> None:
+def serve_image_generation(handler, config_path: Path, route: dict, body: bytes | None, *, mask=None) -> None:
     """Return native Responses events with a durable local-image Markdown result."""
     from .request_body import RequestBody, load_body
 
@@ -197,6 +197,8 @@ def serve_image_generation(handler, config_path: Path, route: dict, body: bytes 
     request = image_request(payload)
     if request["model"] not in route.get("models", []):
         raise ValueError("所选图片模型不在当前供应商的模型列表中。")
+    if mask is not None:
+        request = json.loads(mask.mask_body(json.dumps(request).encode()))
     response_id = "resp_hud_image_" + uuid.uuid4().hex
     response = {"id": response_id, "object": "response", "created_at": int(time.time()),
                 "status": "in_progress", "model": request["model"], "output": [], "error": None}

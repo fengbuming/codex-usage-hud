@@ -19,11 +19,11 @@ from threading import RLock, Thread
 import time
 
 from .runtime_paths import runtime_file_path
-from .provider_proxy import LoopbackHTTPServer
+from .provider_proxy import LoopbackHTTPServer, PRIVACY_MASKING_CAPABILITY
 
 CONTROL_PATH = "/__codex_hud_proxy__/"
 CONTROL_HEADER = "X-Codex-Hud-Proxy-Control"
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 6
 FAST_REQUESTS_PROTOCOL_VERSION = 4
 _BACKGROUND_MAPPINGS_SUPPORT = "backgroundModelMappingsSupported"
 
@@ -32,7 +32,8 @@ class _UnsupportedBackgroundMappings(RuntimeError):
     def __init__(self) -> None:
         super().__init__(
             "当前常驻代理不支持后台模型映射，配置未保存。"
-            "请等进行中的请求结束，重启电脑以加载新代理后再试。"
+            "可先撤销本次后台模型映射改动并保存。"
+            "如需应用映射，请等待进行中的请求结束，重载代理后再试。"
         )
 
 # A HUD launched from the Windows desktop can itself be placed in a
@@ -58,7 +59,7 @@ def _save_state(path: Path, state: dict) -> None:
 def _read_state(path: Path, port: int) -> dict:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        if state.get("version") in {1, 2, 3, PROTOCOL_VERSION} and state.get("port") == port and state.get("control_token"):
+        if state.get("version") in {1, 2, 3, 4, 5, PROTOCOL_VERSION} and state.get("port") == port and state.get("control_token"):
             return state
     except (OSError, ValueError, AttributeError):
         pass
@@ -238,9 +239,36 @@ class ProviderProxyServiceClient:
         # Keep an already-running pre-reload helper alive. It will return its
         # existing private URL until a safe one-time migration is arranged.
         self.ensure(minimum_version=max(minimum_version, 2 if metadata.get("gateway_config") else 1))
-        result = self._call("route", {"metadata": metadata, "config_path": str(config_path.resolve())})
+        result = self._register_route(metadata, config_path)
         metadata.update(result["metadata"])
         return result["endpoint"]
+
+    def _register_route(self, metadata: dict, config_path: Path) -> dict:
+        return self._call("route", {"metadata": metadata, "config_path": str(config_path.resolve())})
+
+    def require_privacy_masking(self, endpoint: str, metadata: dict, config_path: Path) -> None:
+        # Never accept a value echoed from the client, or treat a bootstrap
+        # version as evidence about a hot-swappable request handler.
+        metadata = {key: value for key, value in metadata.items() if key != PRIVACY_MASKING_CAPABILITY}
+
+        def ready() -> bool:
+            result = self._register_route(metadata, config_path)
+            if result["endpoint"] != endpoint:
+                raise ValueError("无法确认当前 Codex 请求代理地址，未开启脱敏。")
+            return result["metadata"].get(PRIVACY_MASKING_CAPABILITY) is True
+
+        with self._lock:
+            self.ensure(minimum_version=2)
+            if ready():
+                return
+            health = self._call("health")
+            if health.get("reloadSupported") is not True:
+                raise RuntimeError("当前 HUD 请求代理不支持脱敏或热切换。请升级代理后再开启脱敏。")
+            # The old listener continues serving requests pinned to its old
+            # handler. Reload does not need an idle window or a process restart.
+            self._call("reload")
+            if not ready():
+                raise RuntimeError("当前代理加载的请求处理代码不支持脱敏。请更新该代理使用的 HUD 源码后重试。")
 
     def _subscribe(self) -> None:
         if self.on_evidence is None:

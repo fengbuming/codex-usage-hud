@@ -28,6 +28,7 @@ def test_real_helper_round_trip_artifacts(tmp_path: Path, monkeypatch) -> None:
     state_path = tmp_path / f"work-overlay-{os.getpid()}-round-trip.json"
     overlay = DesktopWorkOverlay(
         item_limit=2,
+        backend="pyside6",
         runtime_dir=lambda: tmp_path,
         runtime_available=lambda: True,
         state_path=state_path,

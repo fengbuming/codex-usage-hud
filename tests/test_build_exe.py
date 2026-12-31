@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -96,7 +97,9 @@ class PyInstallerCommandTests(unittest.TestCase):
             self.assertIn("--hidden-import", command)
             self.assertIn("encodings.idna", command)
             self.assertNotIn("tkinter.font", command)
-            self.assertNotIn("PySide6", command)
+            self.assertIn("PySide6", command)
+            self.assertIn("shiboken6", command)
+            self.assertNotIn("PySide6.QtQuick", command)
             self.assertEqual(command[-1], str(entry_script))
 
     def test_format_command_returns_copy_pasteable_string(self) -> None:
@@ -117,6 +120,55 @@ class PyInstallerCommandTests(unittest.TestCase):
         self.assertNotIn("PYTHONHOME", environment)
         self.assertEqual(environment["PYTHONPATH"], str(source_root.resolve()))
         self.assertEqual(environment["PYTHONNOUSERSITE"], "1")
+
+    def test_rust_overlay_helper_build_is_added_to_package_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            build_root = Path(temp_dir)
+
+            def create_helper(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+                command = kwargs.get("args")
+                if command is None and args:
+                    command = args[0]
+                self.assertIn("--locked", command)
+                target_root = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+                executable = target_root / "release" / build_exe.RUST_OVERLAY_EXECUTABLE
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_bytes(b"rust-helper")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with (
+                patch.object(build_exe.shutil, "which", return_value="cargo"),
+                patch.object(build_exe.subprocess, "run", side_effect=create_helper),
+            ):
+                helper = build_exe.build_rust_overlay_helper(build_root)
+
+            self.assertTrue(helper.is_file())
+            self.assertEqual(
+                build_exe.rust_overlay_data_file(helper),
+                (helper, "codex_usage_hud/bin"),
+            )
+
+    def test_dry_run_includes_rust_and_supports_explicit_qt_bundling(self) -> None:
+        cases = (
+            ([], {"PySide6", "shiboken6"}),
+            (["--include-qt"], {"PySide6.QtQuick"}),
+            (["--no-exclude-qt"], set()),
+        )
+        for flags, qt_exclusions in cases:
+            with (
+                self.subTest(flags=flags),
+                patch.object(build_exe, "format_command", return_value="command") as rendered,
+                patch.object(build_exe, "build_rust_overlay_helper") as rust_build,
+            ):
+                self.assertEqual(build_exe.main(["--dry-run", *flags]), 0)
+                rust_build.assert_not_called()
+                command = rendered.call_args.args[0]
+                helper_spec = build_exe.pyinstaller_data_spec(
+                    build_exe.rust_overlay_build_path(build_exe.DEFAULT_BUILD_ROOT),
+                    "codex_usage_hud/bin",
+                )
+                self.assertIn(helper_spec, command)
+                self.assertEqual(qt_exclusions, {"PySide6", "shiboken6", "PySide6.QtQuick"} & set(command))
 
     def test_windows_build_environment_excludes_foreign_native_toolchains(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

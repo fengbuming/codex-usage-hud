@@ -1,6 +1,8 @@
 """Focused gateway routing/configuration tests with an isolated CODEX_HOME."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import gzip
 import http.client
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -81,6 +83,93 @@ def test_background_model_mappings_follow_gateway_provider_and_round_trip(active
     payload = _provider_registry_payload(SimpleNamespace(provider_registry=registry))
     assert payload["alpha"]["backgroundModelMappings"] == mappings
     assert payload["beta"]["backgroundModelMappings"] == {}
+
+
+def test_gateway_maps_native_background_requests_for_the_bound_provider(home, monkeypatch):
+    from codex_usage_hud.core.background_usage import BackgroundUsageStore
+
+    calls = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(({name.lower(): value for name, value in self.headers.items()}, body))
+            data = json.dumps({
+                "id": f"resp_{len(calls)}", "model": calls[-1][1]["model"], "status": "completed",
+                "output": [{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": "mock upstream result"}]}],
+                "usage": {"input_tokens": 12, "output_tokens": 4},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+    relay = ProviderProxyRelay()
+    monkeypatch.setattr(config, "provider_proxy_relay", relay)
+    database = home.with_name("background-usage.sqlite3")
+    monkeypatch.setattr("codex_usage_hud.runtime_paths.runtime_file_path", lambda _name: database)
+    with closing(BackgroundUsageStore(database)._connect()):
+        pass
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        home.write_text(home.read_text().replace("https://alpha.example/v1", base), encoding="utf-8")
+        try:
+            gateway.activate_gateway(home, relay)
+            config.save_provider_configs({
+                "provider_id": "alpha", "base_url": base,
+                "background_model_mappings": {"gpt-6-luna": "alpha-luna"},
+            }, config_path=home)
+            gateway.resolve_route(home, headers(A), generation=True)
+            gateway.select_provider("beta", config_path=home)
+            info = gateway.gateway_info(home)
+            endpoint = urlsplit(info["endpoint"])
+
+            def send(payload, **metadata):
+                with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=3)) as client:
+                    client.request("POST", endpoint.path + "/responses", gzip.compress(json.dumps(payload).encode()),
+                                   {GATEWAY_AUTH_HEADER: info["token"], "Content-Encoding": "gzip", **metadata})
+                    response = client.getresponse()
+                    return response.status, response.read()
+
+            memory = {"model": "gpt-6-luna", "client_metadata": {"thread_id": A}}
+            kind = {"x-codex-turn-metadata": '{"request_kind":"memory","thread_source":"user"}'}
+            assert send(memory, **kind)[0] == 200
+            assert send({"model": "gpt-6-luna"}, **{**kind, "x-codex-window-id": A + ":0"})[0] == 200
+            assert send(memory)[0] == 502
+            assert send(memory, **{**kind, "x-codex-window-id": B + ":0"})[0] == 502
+            assert send({"model": "gpt-6-luna"}, **{**kind, "x-codex-window-id": C + ":0"})[0] == 502
+
+            for source in ("thread_title", "thread_description"):
+                metadata = {"thread_id": A, "thread_source": source, "request_kind": "turn"}
+                request = {"model": "gpt-6-luna", "input": [{"role": "user", "content": "native prompt"}]}
+                status, body = send(request, **{"x-codex-turn-metadata": json.dumps(metadata)})
+                assert status == 200
+                assert json.loads(body)["output"][0]["content"][0]["text"] == "mock upstream result"
+                assert calls[-1][1]["input"] == request["input"]
+            assert len(calls) == 4
+            for sent_headers, body in calls:
+                assert sent_headers["authorization"] == "Bearer alpha-test-only"
+                assert "content-encoding" not in sent_headers
+                assert body["model"] == "alpha-luna"
+            with closing(sqlite3.connect(database)) as db:
+                rows = db.execute("SELECT feature_key, provider, requested_model, model, status, session_ids_json "
+                                  "FROM background_request_observations ORDER BY rowid").fetchall()
+            assert [row[:5] for row in rows] == [
+                ("memory_extraction", "alpha", "gpt-6-luna", "alpha-luna", "completed"),
+                ("memory_extraction", "alpha", "gpt-6-luna", "alpha-luna", "completed"),
+                ("title_description", "alpha", "gpt-6-luna", "alpha-luna", "completed"),
+                ("description_refresh", "alpha", "gpt-6-luna", "alpha-luna", "completed"),
+            ]
+            assert all(A in json.loads(row[5]) for row in rows[:2])
+        finally:
+            relay.close()
+            server.shutdown()
 
 
 def state_thread(path, thread_id, provider, created_at=1):

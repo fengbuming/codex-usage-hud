@@ -539,7 +539,7 @@ const assert = require("node:assert/strict");
 const sent = [];
 const ctx = {
   bindings: {available: () => true, send: (_, data) => sent.push(data)},
-  lifecycle: {timeout: (_, callback) => { pending = callback; return 1; },
+  lifecycle: {timeout: (_, callback) => { pending = () => { pending = null; callback(); }; return 1; },
     clearTimeout: (id) => { if (id) pending = null; }},
 };
 let pending = null;
@@ -566,14 +566,25 @@ const makeTrigger = (action) => ({
   getBoundingClientRect: () => ({width:80,height:22,top:615,right:708,bottom:637}),
   contains: () => false,
   setAttribute: function(key, value) { this.attributes[key] = value; },
-  focus() {},
+  focus() { document.activeElement = this; },
 });
 const linkedAction = "background-usage-open-notification";
 const ambientAction = "background-usage-open-ambient";
+const collapseAction = "background-usage-collapse-ambient";
+const restoreAction = "background-usage-open-ambient-collapsed";
 const trigger = makeTrigger(linkedAction);
 trigger.dataset.action = linkedAction;
 const shelf = makeTrigger(ambientAction);
 shelf.dataset.action = ambientAction;
+const controls = makeTrigger("ambient-controls");
+controls.offsetWidth = 102;
+shelf.getClientRects = () => controls.hidden ? [] : [1];
+const collapse = makeTrigger(collapseAction);
+collapse.dataset.action = collapseAction;
+const restore = makeTrigger(restoreAction);
+restore.dataset.action = restoreAction;
+const expandedRestore = makeTrigger(restoreAction);
+restore.getClientRects = () => [];
 const trace = {hidden: true, dataset: {}, style: {}};
 const row = {focus() { document.activeElement = this; }};
 const body = {innerHTML:"",querySelectorAll: () => [], querySelector: () => row};
@@ -585,14 +596,17 @@ const makePopup = (selector, contents) => ({
 const popup = makePopup("[data-session-background-body]", body);
 const ambientPopup = makePopup("[data-background-ambient-body]", ambientBody);
 const nodes = {
+  "[data-background-ambient-controls]": controls,
   '[data-action="background-usage-open-ambient"]': shelf,
+  '[data-action="background-usage-collapse-ambient"]': collapse,
   "[data-background-ambient]": ambientPopup, "[data-session-background]": popup,
   "[data-background-ambient-trace]": trace, '[data-panel="request"]': panel,
 };
 const root = {
   dataset: {hudReady: "true"}, contains: () => true,
   querySelector: key => nodes[key] || null,
-  querySelectorAll: key => [key.includes(linkedAction) ? trigger : shelf],
+  querySelectorAll: key => key.includes(restoreAction) ? [restore, expandedRestore]
+    : [key.includes(linkedAction) ? trigger : shelf],
 };
 const record = {
   eventId:"event-1", featureLabel:"任务标题与描述", models:["gpt-test"],
@@ -609,14 +623,16 @@ const domain = createBackgroundUsageDomain(ctx, {});
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.visible,"true");
 assert.equal(trigger.dataset.active,"true");
-assert.equal(shelf.hidden,false);
-assert.equal(shelf.style.top,"615px");
+assert.equal(controls.hidden,false);
+assert.equal(controls.style.top,"615px");
+assert.equal(controls.style.left,"606px");
+assert.equal(restore.dataset.visible,"false");
 panelTop = 30;
 domain.positionSessionBackground(root);
-assert.equal(shelf.style.top,"62px");
+assert.equal(controls.style.top,"62px");
 panelTop = 645;
 domain.positionSessionBackground(root);
-assert.equal(shelf.style.top,"615px");
+assert.equal(controls.style.top,"615px");
 assert.equal(trace.dataset.pulse,"true");
 assert.equal(ambientPopup.hidden,true);
 assert.equal(popup.hidden,true);
@@ -645,7 +661,7 @@ notice.ambientRecords = notice.ambientRecords.map(row => ({...row,unread:false})
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.active,"false");
 assert.equal(trace.dataset.pulse,"false");
-assert.equal(shelf.hidden,false);
+assert.equal(controls.hidden,false);
 domain.toggleSessionBackground(root,trigger);
 domain.openSessionBackgroundRecord(root,"event-2");
 assert.equal(sent.length,0);
@@ -653,7 +669,7 @@ payload = {...payload,sessionId:"session-b"};
 domain.renderBackgroundUsageNotification(root,payload);
 assert.equal(trigger.dataset.visible,"false");
 assert.equal(popup.hidden,true);
-assert.equal(shelf.hidden,false);
+assert.equal(controls.hidden,false);
 
 domain.toggleAmbientBackground(root,shelf);
 assert.equal(ambientPopup.hidden,false);
@@ -667,7 +683,44 @@ assert.equal(sent.length,0);
 domain.openAmbientBackgroundRecord(root,"event-2");
 assert.deepEqual(sent,[{action:"openBackgroundUsage",eventId:"event-2"}]);
 assert.equal(ambientPopup.hidden,true);
-assert.equal(shelf.hidden,false);
+assert.equal(controls.hidden,false);
+
+domain.backgroundPointerOver(root,{...hover,target:collapse});
+assert.equal(pending,null);
+domain.toggleAmbientBackground(root,shelf);
+domain.collapseAmbientBackground(root);
+assert.equal(ambientPopup.hidden,true);
+assert.equal(controls.hidden,true);
+assert.equal(trace.hidden,true);
+assert.equal(restore.dataset.visible,"true");
+assert.equal(expandedRestore.dataset.visible,"true");
+assert.equal(document.activeElement,expandedRestore);
+domain.backgroundPointerOver(root,{...hover,target:restore});
+assert.equal(pending,null);
+
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(restore.dataset.visible,"true");
+assert.equal(controls.hidden,true);
+domain.restoreCollapsedAmbientBackground(root);
+assert.equal(restore.dataset.visible,"false");
+assert.equal(expandedRestore.tabIndex,-1);
+assert.equal(controls.hidden,false);
+assert.equal(ambientPopup.hidden,false);
+assert.equal(document.activeElement,row);
+assert.equal(shelf.attributes["aria-expanded"],"true");
+domain.closeAmbientBackground(root,true);
+assert.equal(document.activeElement,shelf);
+assert.equal(shelf.attributes["aria-expanded"],"false");
+
+domain.collapseAmbientBackground(root);
+notice.ambientRecords = [];
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(controls.hidden,true);
+assert.equal(restore.dataset.visible,"false");
+notice.ambientRecords = [{...record, eventId:"event-3"}];
+domain.renderBackgroundUsageNotification(root,payload);
+assert.equal(controls.hidden,false);
+assert.equal(restore.dataset.visible,"false");
 """
     completed = subprocess.run(
         ["node", "--input-type=commonjs"],
