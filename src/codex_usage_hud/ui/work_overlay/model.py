@@ -1158,6 +1158,13 @@ def activity_step_display_text(item: Mapping[str, object], *, spinner: str) -> t
         if activity_tooltip:
             tooltip = f"{tooltip}\n{activity_tooltip}"
         return native_title, tooltip
+    # When a command is still running, the live footer names that command.
+    # Reasoning summaries such as "Planning ..." are useful context, but they
+    # must not hide the action the user is currently waiting on.
+    footer_kind, footer_text = _overlay_footer_selection(item)
+    if footer_kind == "running" and footer_text:
+        activity_tooltip = _overlay_activity_tooltip(item)
+        return footer_text, "\n".join(filter(None, (footer_text, activity_tooltip)))
     # Reasoning summaries are Codex's live task/progress label (the line
     # above the concrete tools), including arbitrary localized wording.
     # Keep them separate from command status and completed group headings.

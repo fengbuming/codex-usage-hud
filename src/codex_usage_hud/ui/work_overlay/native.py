@@ -61,7 +61,22 @@ def _present(item: Mapping, colors: dict[str, str]) -> dict:
         secondary = " · ".join(filter(None, (item.get("modelName"), item.get("progress") or item.get("detail"))))
         body = "\n".join(filter(None, (item.get("title"), secondary)))
     elif not special and status not in {"draft", "recent"}:
-        footer = model.activity_step_display_text(item, spinner=model._overlay_feed_spinner_frame(0))[0] or footer
+        running_command = ""
+        if live:
+            for step in reversed(model._overlay_activity_steps(item)):
+                if (
+                    str(step.get("status") or "").strip().lower() == "running"
+                    and model._overlay_activity_step_prefix(step) == "命令"
+                ):
+                    command = step.get("detail") or step.get("commandRaw") or ""
+                    running_command = " ".join(str(command).split())
+                    if running_command:
+                        break
+        if running_command:
+            footer = f"命令：{running_command}"
+        else:
+            title, _ = model.activity_step_display_text(item, spinner=model._overlay_feed_spinner_frame(0))
+            footer = title or footer
         if model._overlay_feed_active(item):
             rows = model._overlay_execution_rows(item)
     speed = positive_output_speed(item.get("outputTokensPerSecond")) if live and item.get("outputSpeedMode") in {"measured", "estimated"} else None

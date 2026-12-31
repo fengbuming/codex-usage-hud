@@ -3,6 +3,7 @@
 TEXT = r"""
   function createBackgroundUsageDomain(ctx, shared) {
       let backgroundUsagePolicySeq = 0;
+      let ambientBackgroundMinimized = false;
       let backgroundUsagePolicyTimeoutId = 0;
       let backgroundUsageJumpEventId = "";
       let sessionBackground = null;
@@ -206,21 +207,20 @@ TEXT = r"""
 
       function renderAmbientBackground(root, payload) {
         if (payload?.cachedPreview) return;
-        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        const controls = root.querySelector("[data-background-ambient-controls]");
         const popup = root.querySelector("[data-background-ambient]");
-        if (!shelf || !popup) return;
+        if (!controls || !popup) return;
         const records = ambientBackgroundRecords(payload);
         ambientRecords = records;
         const visible = records.length > 0;
         const signature = backgroundRecordsSignature(records);
-        const previousSignature = shelf.dataset.signature || "";
-        shelf.dataset.visible = String(visible);
+        const previousSignature = controls.dataset.signature || "";
+        controls.dataset.visible = String(visible);
         const trace = root.querySelector("[data-background-ambient-trace]");
-        shelf.dataset.signature = signature;
+        controls.dataset.signature = signature;
         if (!visible) {
-          shelf.hidden = true;
-          if (trace) trace.dataset.pulse = "false";
-          closeAmbientBackground(root);
+          ambientBackgroundMinimized = false;
+          positionAmbientBackground(root);
           return;
         }
         if (ambientBackground) {
@@ -241,30 +241,38 @@ TEXT = r"""
       }
 
       function positionAmbientBackground(root) {
-        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
-        if (shelf?.dataset.visible !== "true") return;
+        const controls = root.querySelector("[data-background-ambient-controls]");
+        if (!controls) return;
         const panel = root.querySelector('[data-panel="request"]');
         const bounds = panel?.getBoundingClientRect();
         const trace = root.querySelector("[data-background-ambient-trace]");
-        const available = bounds?.width > 0 && bounds?.height > 0
+        const available = controls.dataset.visible === "true" && bounds?.width > 0 && bounds?.height > 0
           && panel.dataset.awaitingChrome !== "true" && root.dataset.hudReady !== "false";
-        shelf.hidden = !available;
-        if (trace) trace.hidden = !available;
-        if (!available) {
+        const showShelf = available && !ambientBackgroundMinimized;
+        const showRestore = available && ambientBackgroundMinimized;
+        controls.hidden = !showShelf;
+        if (trace) trace.hidden = !showShelf;
+        root.querySelectorAll('[data-action="background-usage-open-ambient-collapsed"]').forEach((button) => {
+          button.dataset.visible = String(showRestore);
+          button.setAttribute("aria-hidden", String(!showRestore));
+          button.tabIndex = showRestore ? 0 : -1;
+        });
+        if (!showShelf) {
           if (trace) trace.dataset.pulse = "false";
           closeAmbientBackground(root);
           return;
         }
         const top = bounds.top >= 42 ? bounds.top - 30 : Math.max(8, Math.min(innerHeight - 30, bounds.bottom + 8));
-        shelf.style.left = `${Math.max(8, Math.min(bounds.right - shelf.offsetWidth - 12, innerWidth - shelf.offsetWidth - 8))}px`;
-        shelf.style.top = `${top}px`;
+        const left = Math.max(8, Math.min(bounds.right - 12, innerWidth - 8) - controls.offsetWidth);
+        controls.style.left = `${left}px`;
+        controls.style.top = `${top}px`;
         if (trace) {
-          trace.style.left = `${Math.max(8, Math.min(bounds.right - 94, innerWidth - 96))}px`;
+          trace.style.left = `${left}px`;
           trace.style.top = `${top - 2}px`;
         }
         if (!ambientBackground) return;
         const popup = root.querySelector("[data-background-ambient]");
-        if (popup) positionBackgroundPopup(popup, shelf.getBoundingClientRect());
+        if (popup) positionBackgroundPopup(popup, controls.getBoundingClientRect());
       }
 
       function closeAmbientBackground(root, restoreFocus = false) {
@@ -306,6 +314,20 @@ TEXT = r"""
         if (!preview) body.querySelector("[data-event-id]")?.focus({ preventScroll: true });
       }
 
+      function collapseAmbientBackground(root) {
+        ambientBackgroundMinimized = true;
+        positionAmbientBackground(root);
+        Array.from(root.querySelectorAll('[data-action="background-usage-open-ambient-collapsed"]'))
+          .find((button) => button.getClientRects().length)?.focus({ preventScroll: true });
+      }
+
+      function restoreCollapsedAmbientBackground(root) {
+        ambientBackgroundMinimized = false;
+        positionAmbientBackground(root);
+        const shelf = root.querySelector('[data-action="background-usage-open-ambient"]');
+        if (shelf?.getClientRects().length) toggleAmbientBackground(root, shelf);
+      }
+
       function openAmbientBackgroundRecord(root, eventId) {
         const normalized = String(eventId || "").trim();
         if (!ambientBackground || !normalized || !ambientRecords.some((record) => String(record?.eventId || "") === normalized)) return;
@@ -329,18 +351,19 @@ TEXT = r"""
         backgroundLeaveTimer = 0;
       }
 
-      const backgroundSurfaceSelector = '[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"]';
+      const backgroundSurfaceSelector = '[data-session-background], [data-background-ambient], [data-action="background-usage-open-notification"], [data-action="background-usage-open-ambient"], [data-action="background-usage-open-ambient-collapsed"], [data-action="background-usage-collapse-ambient"]';
 
       function backgroundPointerOver(root, event) {
         if (event.pointerType !== "mouse") return;
         const surface = event.target?.closest?.(backgroundSurfaceSelector);
         if (!surface || !root.contains(surface) || surface.contains(event.relatedTarget)) return;
         cancelBackgroundHover();
-        if (!surface.dataset.action) return;
+        const action = surface.dataset.action;
+        if (action !== "background-usage-open-ambient" && action !== "background-usage-open-notification") return;
         if ((sessionBackground && !sessionBackground.preview) || (ambientBackground && !ambientBackground.preview)) return;
         backgroundHoverTimer = ctx.lifecycle.timeout("background_hover", () => {
           backgroundHoverTimer = 0;
-          if (surface.dataset.action === "background-usage-open-ambient") toggleAmbientBackground(root, surface, true);
+          if (action === "background-usage-open-ambient") toggleAmbientBackground(root, surface, true);
           else toggleSessionBackground(root, surface, true);
         }, 220);
       }
@@ -1686,6 +1709,8 @@ TEXT = r"""
       normalizeBackgroundUsageRange,
       renderBackgroundUsageNotification,
       toggleAmbientBackground,
+      collapseAmbientBackground,
+      restoreCollapsedAmbientBackground,
       closeAmbientBackground,
       openAmbientBackgroundRecord,
       backgroundPointerOver,

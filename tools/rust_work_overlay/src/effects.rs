@@ -90,7 +90,7 @@ pub(super) fn liquid_heat(item: &Value, t: f64) -> f64 {
     (rate / 400.0).powf(0.6).min(1.0)
 }
 
-pub(super) unsafe fn vehicle(g: *mut GpGraphics, view: &Value, t: f64) -> f32 {
+pub(super) unsafe fn vehicle(g: *mut GpGraphics, view: &Value, slot: RectF, t: f64) -> bool {
     let art = &view["vehicle"];
     let key = art["key"].as_str().unwrap_or_default();
     let values = |v: &Value, i: usize| v[i].as_f64().unwrap_or_default() as f32;
@@ -98,10 +98,10 @@ pub(super) unsafe fn vehicle(g: *mut GpGraphics, view: &Value, t: f64) -> f32 {
     let width = values(bounds, 2);
     let height = values(bounds, 3);
     if width <= 0.0 || height <= 0.0 {
-        return 0.0;
+        return false;
     }
-    let scale = (16.0 / width).min(14.0 / height);
-    let slot = (width * scale).ceil() + 4.0;
+    // Leave room for strokes and movement within the icon slot.
+    let scale = ((slot.Width - 6.0) / width).min((slot.Height - 4.0) / height);
     let animated = t >= 0.8 && positive_float(view, "rate") >= 0.5;
     let (dx, dy) = if !animated {
         (0.0, 0.0)
@@ -123,8 +123,8 @@ pub(super) unsafe fn vehicle(g: *mut GpGraphics, view: &Value, t: f64) -> f32 {
     GdipSaveGraphics(g, &mut saved);
     GdipTranslateWorldTransform(
         g,
-        11.0 + (slot - width * scale) / 2.0 + dx as f32,
-        95.0 - height * scale / 2.0 + dy as f32,
+        slot.X + (slot.Width - width * scale) / 2.0 + dx as f32,
+        slot.Y + slot.Height - 2.0 - height * scale + dy as f32,
         MatrixOrderPrepend,
     );
     GdipScaleWorldTransform(g, scale, scale, MatrixOrderPrepend);
@@ -238,7 +238,7 @@ pub(super) unsafe fn vehicle(g: *mut GpGraphics, view: &Value, t: f64) -> f32 {
         GdipDeletePath(path);
     }
     GdipRestoreGraphics(g, saved);
-    slot + 2.0
+    true
 }
 
 pub(super) struct Pending {

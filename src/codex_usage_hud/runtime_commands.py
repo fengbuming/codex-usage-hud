@@ -1498,7 +1498,7 @@ def handle_general_command(
             from .provider_compatibility import manual_instructions
 
             return {**_status("手动兼容启动步骤已准备。"), "providerCompatibility": manual_instructions()}
-        if action in {"providerBindSession", "providerPrepareExit", "providerGatewayToggle", "imageGenerationSet", "imageGenerationContext", "imageGenerationDraft", "fastRequestSet", "fastRequestForceSet"}:
+        if action in {"providerBindSession", "providerPrepareExit", "providerGatewayToggle", "imageGenerationSet", "imageGenerationContext", "imageGenerationDraft", "fastRequestSet", "fastRequestForceSet", "privacyMaskingSet", "privacyMaskingRead", "privacyMaskingPreview"}:
             if ports.gateway_command is None:
                 return _status("HUD 统一代理当前不可用。", kind="error")
             result = ports.gateway_command(command)
@@ -1507,6 +1507,10 @@ def handle_general_command(
                 message = "Fast 请求偏好已保存。" if result.get("gateway") else "Fast 偏好已保存，开启 HUD 请求代理后生效。"
             if action == "fastRequestForceSet":
                 message = "Fast 强制设置已更新。" if result.get("gateway") else "Fast 强制设置已更新，HUD 请求代理未接管。"
+            if action == "privacyMaskingSet":
+                message = "已开启出站文本脱敏。" if result.get("enabled") else "已关闭出站文本脱敏。"
+            if action in {"privacyMaskingRead", "privacyMaskingPreview"}:
+                message = ""
             return {**_status(message), "providerGateway": dict(result)}
         if action == "providerCloneSwitch":
             if ports.clone_provider_with_bearer_key is None:
@@ -2565,6 +2569,24 @@ def _handle_renderer_settings_command(
         from .provider_gateway import prepare_exit, select_provider, session_provider
 
         provider = str(command.get("provider") or "")
+        if command.get("action") in {"privacyMaskingRead", "privacyMaskingPreview", "privacyMaskingSet"}:
+            from .provider_gateway import privacy_masking_status, set_privacy_masking
+            from .provider_privacy import RequestMask, normalize_terms
+
+            if command["action"] == "privacyMaskingRead":
+                result = privacy_masking_status(include_terms=True)
+                if result.get("error"):
+                    raise ValueError(result["error"])
+                return result
+            options = {
+                "secrets_enabled": command.get("secrets_enabled") is True,
+                "personal": command.get("personal") is True,
+                "ignore_case": command.get("ignore_case") is True,
+            }
+            if command["action"] == "privacyMaskingPreview":
+                return RequestMask(normalize_terms(command.get("terms")), **options).preview(command.get("text"))
+            return set_privacy_masking(command.get("enabled"), command.get("terms"),
+                                       block_attachments=command.get("block_attachments"), **options)
         if command.get("action") == "fastRequestSet":
             from .provider_gateway import set_fast_request
 

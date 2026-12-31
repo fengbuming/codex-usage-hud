@@ -8382,6 +8382,28 @@ with tempfile.TemporaryDirectory() as temp_dir:
         self.assertEqual(title, "正在编辑文件")
         self.assertIn("正在编辑文件", tooltip)
 
+    def test_work_overlay_live_command_overrides_reasoning_footer(self) -> None:
+        item = {
+            "status": "tool",
+            "activitySteps": [
+                {"title": "思考", "detail": "Planning focused cargo test", "status": "completed"},
+                {
+                    "title": "执行命令",
+                    "detail": "cargo test --manifest-path tools/rust_work_overlay/Cargo.toml",
+                    "status": "running",
+                    "toolName": "shell",
+                },
+            ],
+        }
+
+        from codex_usage_hud.ui.work_overlay.model import activity_step_display_text
+
+        title, tooltip = activity_step_display_text(item, spinner="")
+
+        self.assertIn("cargo test", title)
+        self.assertNotIn("Planning focused", title)
+        self.assertIn("cargo test", tooltip)
+
     def test_work_overlay_elapsed_collapsed_title_does_not_hide_running_execution(self) -> None:
         now = datetime.now().astimezone()
         item = {

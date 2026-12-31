@@ -120,7 +120,10 @@ def test_renderer_kernel_manifest_and_shared_contract_are_explicit() -> None:
 def test_request_hud_renders_live_speed_in_collapsed_and_expanded_views() -> None:
     script = renderer_script._RENDERER_HUD_SCRIPT_TEMPLATE
 
-    assert LAYOUT_MARKUP.count('data-field="outputSpeed" hidden') == 2
+    assert '${name === "request" ? requestSpeedMarkup() : ""}' in LAYOUT_MARKUP
+    expanded = LAYOUT_MARKUP.split("function requestExpandedMarkup()", 1)[1]
+    assert "${requestSpeedMarkup()}" in expanded
+    assert 'data-field="outputSpeed" hidden' in LAYOUT_MARKUP
     assert 'data-notification-visible="false"' in LAYOUT_MARKUP
     assert "function renderOutputSpeed(root, payload)" in script
     assert '["running", "confirmed"].includes(payload?.requestStatus) && mode === "estimated"' in script
@@ -140,7 +143,7 @@ def test_request_hud_renders_live_speed_in_collapsed_and_expanded_views() -> Non
 def test_output_speed_includes_compact_accessible_vehicle_icons() -> None:
     script = renderer_script._RENDERER_HUD_SCRIPT_TEMPLATE
 
-    assert LAYOUT_MARKUP.count('data-field="outputSpeedIcon" role="img"') == 2
+    assert 'data-field="outputSpeedIcon" role="img"' in LAYOUT_MARKUP
     assert "const speedTitleRedline = 2000;" in script
     # Check the shared data, independently of JSON whitespace or stale tiers.
     declaration = script.split("const speedTitleSteps = ", 1)[1].split(";", 1)[0]

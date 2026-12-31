@@ -33,15 +33,33 @@ TEXT = r"""
         `;
       }
 
+      function requestSpeedMarkup() {
+        return `
+          <div class="codex-usage-hud-request-speed">
+            <span class="codex-usage-hud-output-speed" data-field="outputSpeed" hidden><span data-field="outputSpeedValue"></span><span class="codex-usage-hud-speed-icon" data-field="outputSpeedIcon" role="img"></span></span>
+            <button type="button" class="codex-usage-hud-background-notification"
+              data-action="background-usage-open-ambient-collapsed" data-visible="false"
+              aria-haspopup="dialog" aria-controls="${rootId}-background-ambient"
+              title="恢复后台轨迹" aria-label="恢复后台轨迹" aria-hidden="true" tabindex="-1">
+              <span class="codex-usage-hud-background-orbit" aria-hidden="true"></span>
+            </button>
+          </div>
+        `;
+      }
+
       function sessionBackgroundMarkup() {
         return `
-          <button type="button" class="codex-usage-hud-background-ambient-shelf"
-            data-action="background-usage-open-ambient" data-visible="false"
-            aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
-            title="后台轨迹" aria-label="展开后台轨迹" hidden>
-            <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span>后台轨迹</span>
-          </button>
+          <div class="codex-usage-hud-background-ambient-controls" data-background-ambient-controls data-visible="false" hidden>
+            <button type="button" class="codex-usage-hud-background-ambient-shelf"
+              data-action="background-usage-open-ambient"
+              aria-haspopup="dialog" aria-expanded="false" aria-controls="${rootId}-background-ambient"
+              title="后台轨迹" aria-label="展开后台轨迹">
+              <span class="codex-usage-hud-background-ambient-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span>后台轨迹</span>
+            </button>
+            <button type="button" class="codex-usage-hud-background-ambient-collapse"
+              data-action="background-usage-collapse-ambient" title="收起后台轨迹" aria-label="收起后台轨迹"></button>
+          </div>
           <div class="codex-usage-hud-background-ambient-trace" data-background-ambient-trace aria-hidden="true"></div>
           <section id="${rootId}-background-ambient" class="codex-usage-hud-background-popover"
             role="dialog" aria-label="后台轨迹" data-background-ambient hidden>
@@ -93,7 +111,7 @@ TEXT = r"""
               </button>
               ${panelSettingsMarkup}
               ${tokenBadgeMarkup}
-              ${name === "request" ? `<span class="codex-usage-hud-output-speed" data-field="outputSpeed" hidden><span data-field="outputSpeedValue"></span><span class="codex-usage-hud-speed-icon" data-field="outputSpeedIcon" role="img"></span></span>` : ""}
+              ${name === "request" ? requestSpeedMarkup() : ""}
               ${backgroundNotificationMarkup}
             </div>
             ${name === "top" ? topExpandedMarkup() : requestExpandedMarkup()}
@@ -246,7 +264,7 @@ TEXT = r"""
                 <span class="codex-usage-hud-connection-dot" data-field="connectionDot" data-state="ok" title="CDP 连接正常" aria-label="CDP 连接正常" role="img"></span>
               </div>
               <div class="codex-usage-hud-title codex-usage-hud-line" data-action="toggle" data-field="requestLineExpanded"></div>
-              <span class="codex-usage-hud-output-speed" data-field="outputSpeed" hidden><span data-field="outputSpeedValue"></span><span class="codex-usage-hud-speed-icon" data-field="outputSpeedIcon" role="img"></span></span>
+              ${requestSpeedMarkup()}
               ${backgroundUsageNotificationMarkup()}
             </div>
             ${requestExpandedResizeMarkup()}

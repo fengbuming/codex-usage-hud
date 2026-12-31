@@ -12,6 +12,10 @@ const BODY_HEIGHT: i32 = 46;
 const ACTIVITY_TOP: i32 = BODY_TOP + BODY_HEIGHT + 2;
 const FOOTER_TOP: i32 = ACTIVITY_TOP + 20;
 const ROW_HEIGHT: i32 = 19;
+const SPEED_ICON_LEFT: f32 = 6.0;
+const SPEED_ICON_WIDTH: f32 = 26.0;
+const SPEED_ICON_HEIGHT: f32 = 20.0;
+const SPEED_ICON_BOTTOM: f32 = CARD_HEIGHT as f32 - 5.0;
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
     RectF {
@@ -515,7 +519,18 @@ pub(super) unsafe fn draw(g: *mut GpGraphics, item: &Value, app: &OverlayApp) {
             footer = format!("{glyph}{rest}");
         }
     }
-    let start = 11.0 + super::effects::vehicle(g, view, t.unwrap_or_default());
+    let speed_icon = rect(
+        SPEED_ICON_LEFT,
+        SPEED_ICON_BOTTOM - SPEED_ICON_HEIGHT,
+        SPEED_ICON_WIDTH,
+        SPEED_ICON_HEIGHT,
+    );
+    let has_icon = super::effects::vehicle(g, view, speed_icon, t.unwrap_or_default());
+    let start = if has_icon {
+        speed_icon.X + speed_icon.Width + 3.0
+    } else {
+        11.0
+    };
     let width = (dir.left as f32 - start - 3.0).max(1.0);
     let area = rect(start, FOOTER_TOP as f32, width, ROW_HEIGHT as f32);
     label(
@@ -560,7 +575,8 @@ mod tests {
             two_lines.paint(|graphics| draw(graphics, &item, &app));
             item["presentation"]["body"] = json!("第一行正文\n第二行正文\n第三行正文");
             three_lines.paint(|graphics| draw(graphics, &item, &app));
-            item["presentation"]["body"] = json!("第一行正文\n第二行正文\n第三行正文\n第四行不应露出");
+            item["presentation"]["body"] =
+                json!("第一行正文\n第二行正文\n第三行正文\n第四行不应露出");
             overflowing.paint(|graphics| draw(graphics, &item, &app));
             GdiplusShutdown(token);
         }
@@ -581,5 +597,65 @@ mod tests {
         assert_eq!(last_ink_row(&overflowing), last_ink_row(&three_lines));
         assert!(activity.bottom <= footer_bounds(&item).top);
         assert!(footer_bounds(&item).bottom < CARD_HEIGHT);
+    }
+
+    #[test]
+    fn speed_icon_paints_at_the_bottom_left_without_covering_the_activity_row() {
+        let mut token = 0;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { GdiplusStartup(&mut token, &input, null_mut()) }.0,
+            0
+        );
+        let mut app = OverlayApp::new("preview.json".into());
+        let mut item = json!({
+            "id": "card", "status": "tool", "title": "会话",
+            "presentation": {
+                "rate": 17.8, "vehicleColor": "#2DD4BF",
+                "rows": [{"text": "$ cargo test"}],
+            },
+        });
+        let mut without_icon = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        let mut with_icon = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        let mut animated = surface::Surface::new(WINDOW_WIDTH, CARD_HEIGHT);
+        let vehicle = json!({
+            "key": "walk", "viewBox": [0, 0, 20, 60],
+            "parts": [{"role": "leg", "pivot": [10, 30],
+                "commands": [["M", 10, 4], ["L", 10, 30], ["L", 15, 56]]}],
+        });
+        unsafe {
+            without_icon.paint(|graphics| draw(graphics, &item, &app));
+            item["presentation"]["vehicle"] = vehicle;
+            with_icon.paint(|graphics| draw(graphics, &item, &app));
+            app.shimmer.insert(
+                "card".to_string(),
+                Instant::now() - std::time::Duration::from_secs(2),
+            );
+            animated.paint(|graphics| draw(graphics, &item, &app));
+            GdiplusShutdown(token);
+        }
+        let changed = |frame: &surface::Surface| {
+            frame
+                .pixels
+                .iter()
+                .zip(&without_icon.pixels)
+                .enumerate()
+                .filter(|(_, (left, right))| left != right)
+                .map(|(i, _)| (i as i32 % WINDOW_WIDTH, i as i32 / WINDOW_WIDTH))
+                .collect::<Vec<_>>()
+        };
+        let static_pixels = changed(&with_icon);
+        let animated_pixels = changed(&animated);
+        assert_ne!(static_pixels, animated_pixels);
+        for pixels in [static_pixels, animated_pixels] {
+            assert!(!pixels.is_empty());
+            assert!(pixels
+                .iter()
+                .all(|&(x, y)| { (6..32).contains(&x) && (103..123).contains(&y) }));
+            assert!(pixels.iter().any(|&(_, y)| y >= 117));
+        }
     }
 }

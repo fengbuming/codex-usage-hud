@@ -150,6 +150,25 @@ def test_stream_emits_native_terminal_message_and_durable_local_image(tmp_path):
     assert saved[0].as_posix() in message["content"][0]["text"]
 
 
+def test_images_adapter_masks_only_the_prompt_it_sends(tmp_path):
+    from codex_usage_hud.provider_privacy import RequestMask
+
+    handler = Handler()
+    body = {
+        "model": "gpt-image-2",
+        "input": [
+            {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,aaa"}]},
+            {"role": "user", "content": "Draw the private sample"},
+        ],
+    }
+    mask = RequestMask(("private sample",), block_attachments=True)
+    with patch.object(images, "_generate", return_value={"data": [{"b64_json": base64.b64encode(PNG).decode()}]}) as generate:
+        images.serve_image_generation(handler, tmp_path / "config.toml", route(), json.dumps(body).encode(), mask=mask)
+    prompt = generate.call_args.args[1]["prompt"]
+    assert "private sample" not in prompt and mask.restore_text(prompt) == "Draw the private sample"
+    assert handler.status == 200
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 def test_failures_are_terminal_and_never_retried(tmp_path, streaming):
     handler = Handler()
@@ -316,7 +335,7 @@ def test_relay_binds_new_draft_before_model_rewrite_and_calls_images_adapter(hom
     handler.rfile = BytesIO(json.dumps({"input": "whale", "model": armed["nativeModel"]}).encode())
     handler.headers = {"session_id": A, GATEWAY_AUTH_HEADER: gateway.gateway_info(home)["token"], "Content-Length": str(len(handler.rfile.getvalue()))}
     models = []
-    with patch.object(images, "serve_image_generation", side_effect=lambda *args: models.append(args[3].field('model'))) as serve, patch("http.client.HTTPSConnection") as connection:
+    with patch.object(images, "serve_image_generation", side_effect=lambda *args, **kwargs: models.append(args[3].field('model'))) as serve, patch("http.client.HTTPSConnection") as connection:
         handler._forward()
     assert serve.call_args.args[2]["thread_id"] == A
     assert models == ["gpt-image-2"]
@@ -345,7 +364,7 @@ def _relay_handler(home, payload, thread_id=A, path="/responses"):
 def test_switching_models_routes_each_request_and_ignores_old_chat_flag(home):
     gateway.set_image_generation(A, True, "gpt-image-2", config_path=home)
     served, forwarded = [], []
-    with patch.object(images, "serve_image_generation", side_effect=lambda *args: served.append(args[3].field('model'))) as serve, patch("http.client.HTTPSConnection") as connection:
+    with patch.object(images, "serve_image_generation", side_effect=lambda *args, **kwargs: served.append(args[3].field('model'))) as serve, patch("http.client.HTTPSConnection") as connection:
         connection.return_value.request.side_effect = lambda *args, **kwargs: forwarded.append(kwargs['body'].field('model'))
         response = connection.return_value.getresponse.return_value
         response.status = 200

@@ -57,7 +57,7 @@ def test_qt_free_windows_package_uses_rust_for_existing_pyside6_setting(
     assert DesktopWorkOverlay(backend="pyside6", runtime_dir=lambda: tmp_path).backend == "pyside6"
 
 
-def test_native_bubble_uses_shared_feed_and_palette() -> None:
+def test_native_bubble_uses_latest_running_command_and_shared_palette() -> None:
     from codex_usage_hud.ui.work_overlay.native import prepare_native_state
     from codex_usage_hud.ui.work_overlay.theme import _completed_badge_palette
 
@@ -66,21 +66,29 @@ def test_native_bubble_uses_shared_feed_and_palette() -> None:
         "workdir": "E:/Project/codex-usage-hud", "profileName": "dev",
         "outputSpeedMode": "measured", "outputTokensPerSecond": 31.7,
         "lastText": "正在检查",
+        "nativeCollapsedTitle": "Checking production log filenames",
         "activitySteps": [
             {"title": "思考", "detail": "Setting up footer gradient"},
+            {"title": "执行命令", "toolName": "exec", "detail": "git status", "status": "running"},
             {"title": "执行命令", "toolName": "exec", "detail": "cargo test", "status": "running"},
+            {"title": "读文件", "toolName": "read_file", "detail": "README.md", "status": "running"},
+            {"title": "命令完成", "toolName": "exec", "detail": "git diff", "status": "completed"},
         ],
     }
     state = {"items": [item], "theme": {"accent": "#0099FF"}}
     prepare_native_state(state)
     view = state["items"][0]["presentation"]
-    assert view["footer"] == "Setting up footer gradient"
+    assert view["footer"] == "命令：cargo test"
     assert view["speed"] == "31.7 tok/s"
     assert view["vehicle"]["key"] == "walk"
     assert view["directory"] == "[dev] codex-usage-hud"
     assert view["clickable"]
     assert state["theme"]["badge"] == _completed_badge_palette({"accent": "#0099FF"})
     assert "presentation" not in item
+    steps = [dict(step, status="completed") for step in item["activitySteps"]]
+    state = {"items": [dict(item, activitySteps=steps)]}
+    prepare_native_state(state)
+    assert state["items"][0]["presentation"]["footer"] == "Checking production log filenames"
 
 
 def test_native_speed_art_covers_every_tier() -> None:

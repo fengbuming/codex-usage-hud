@@ -180,6 +180,89 @@ def set_fast_requests_forced(enabled: bool, *, config_path: Path | None = None) 
     return {"enabled": enabled, "gateway": bool(gateway_info(path))}
 
 
+def _privacy_preferences(db) -> dict:
+    flags = dict(db.execute("SELECT key, value FROM settings WHERE key IN ("
+                            "'privacy_masking_enabled', 'privacy_masking_secrets', "
+                            "'privacy_masking_personal', 'privacy_masking_ignore_case', 'privacy_masking_block_attachments')"))
+    legacy = "privacy_masking_enabled" in flags and "privacy_masking_secrets" not in flags
+    return {
+        "enabled": flags.get("privacy_masking_enabled") == "1",
+        "secrets_enabled": flags.get("privacy_masking_secrets", "1" if legacy else "0") == "1",
+        "personal": flags.get("privacy_masking_personal", "1" if legacy else "0") == "1",
+        "ignore_case": flags.get("privacy_masking_ignore_case") == "1",
+        "block_attachments": flags.get("privacy_masking_block_attachments") == "1",
+    }
+
+
+def _privacy_terms(db) -> tuple[str, ...]:
+    row = db.execute("SELECT value FROM settings WHERE key = 'privacy_masking_terms'").fetchone()
+    if row is None:
+        return ()
+    value = json.loads(row[0])
+    if not isinstance(value, list) or any(not isinstance(term, str) or not term for term in value):
+        raise ValueError("本地脱敏配置损坏，已停止请求。")
+    return tuple(value)
+
+
+def privacy_masking_status(path: Path | None = None, *, include_terms: bool = False) -> dict:
+    from .codex_provider_config import default_codex_config_path
+
+    path = path or default_codex_config_path()
+    if not path.with_name("hud-provider-sessions.sqlite").exists():
+        return {"enabled": False, "secrets_enabled": False, "personal": False, "ignore_case": False,
+                "block_attachments": False,
+                "termCount": 0, **({"terms": ""} if include_terms else {})}
+    try:
+        with _read_state_db(path) as db:
+            settings = _privacy_preferences(db)
+            terms = _privacy_terms(db)
+            return {**settings, "termCount": len(terms), **({"terms": "\n".join(terms)} if include_terms else {})}
+    except (ValueError, sqlite3.Error):
+        return {"error": "无法读取本地脱敏配置。"}
+
+
+def set_privacy_masking(
+    enabled, terms, *, secrets_enabled=False, personal=False, ignore_case=False,
+    block_attachments: bool | None = None, path: Path | None = None, relay=None,
+) -> dict:
+    from .codex_provider_config import default_codex_config_path
+    from .provider_gateway_auth import GATEWAY_PATH_ID
+    from .provider_privacy import normalize_terms
+    from .provider_proxy import provider_proxy_relay
+
+    if (not all(isinstance(flag, bool) for flag in (enabled, secrets_enabled, personal, ignore_case))
+            or (block_attachments is not None and not isinstance(block_attachments, bool))):
+        raise ValueError("请指定文本脱敏开关状态。")
+    replacement = normalize_terms(terms) if terms is not None else None
+    path = path or default_codex_config_path()
+    if enabled:
+        info = gateway_info(path)
+        if not info:
+            raise ValueError("请先启用 HUD 供应商请求代理，并重新打开 Codex。")
+        endpoint = info["endpoint"]
+        route = {"base_url": "http://localhost/v1", "token": info["token"], "gateway_config": str(path.resolve())}
+        if urlsplit(endpoint).path.split("/")[1:2] == [GATEWAY_PATH_ID]:
+            route["path_id"] = GATEWAY_PATH_ID
+        (relay or provider_proxy_relay).require_privacy_masking(endpoint, route, path)
+    with _state_db(path) as db:
+        saved = replacement if replacement is not None else _privacy_terms(db)
+        if block_attachments is None:
+            block_attachments = _privacy_preferences(db)["block_attachments"]
+        if enabled and not (secrets_enabled or personal or saved):
+            raise ValueError("请选择要脱敏的内容，或填写至少一个自定义词。")
+        if replacement is not None:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('privacy_masking_terms', ?)", (json.dumps(saved),))
+        db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", (
+            ("privacy_masking_enabled", str(int(enabled))),
+            ("privacy_masking_secrets", str(int(secrets_enabled))),
+            ("privacy_masking_personal", str(int(personal))),
+            ("privacy_masking_ignore_case", str(int(ignore_case))),
+            ("privacy_masking_block_attachments", str(int(block_attachments))),
+        ))
+    return {"enabled": enabled, "secrets_enabled": secrets_enabled, "personal": personal,
+            "ignore_case": ignore_case, "block_attachments": block_attachments, "termCount": len(saved)}
+
+
 def apply_request_service_tier(body: bytes | None, tier: object) -> bytes | None:
     """Only explicit user choices override the outgoing Responses request."""
     if tier not in {"fast", "default"} or not body:
@@ -442,6 +525,8 @@ def resolve_route(
         route = _provider_route(path, provider, definitions)
         if generation and memory_metadata is None and thread_id and not bound:
             db.execute("INSERT INTO sessions VALUES (?, ?)", (thread_id, provider))
+        privacy = _privacy_preferences(db) if generation else {}
+        privacy_options = {**privacy, "terms": _privacy_terms(db)} if privacy.pop("enabled", False) else None
         force_fast = db.execute(
             "SELECT value FROM settings WHERE key = 'force_fast_requests'"
         ).fetchone()
@@ -461,7 +546,7 @@ def resolve_route(
             copy = db.execute("SELECT source_provider FROM copies WHERE id = ?", (thread_id,)).fetchone()
     # Legacy per-chat image flags remain readable for old clients, but routing
     # now follows each request's model, not persisted conversation state.
-    return {**route, "provider": provider, "thread_id": thread_id,
+    return {**route, "provider": provider, "thread_id": thread_id, "privacy_options": privacy_options,
             "service_tier_override": (
                 "fast" if force_fast and force_fast[0] == "1"
                 # Explicitly switching Fast off must also suppress persisted
