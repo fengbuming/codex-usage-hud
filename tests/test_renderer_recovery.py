@@ -368,7 +368,8 @@ def test_system_notice_is_non_interactive_and_has_its_own_projection() -> None:
 
 
 @pytest.mark.parametrize("backend", ["pyside6", "rust"])
-def test_system_notice_preserves_existing_items_and_overlay_process(backend: str) -> None:
+def test_system_notice_preserves_existing_items_and_overlay_process(backend: str, monkeypatch) -> None:
+    monkeypatch.setattr("codex_usage_hud.config.default_work_overlay_backend", lambda: "rust")
     overlay = DesktopWorkOverlay(item_limit=2, backend=backend)
     existing_items = [{"id": "cli-session", "status": "running"}]
     overlay._last_payload_items = existing_items
@@ -437,7 +438,8 @@ def test_hung_notice_can_be_dismissed_without_hiding_next_incident(tmp_path, mon
 
 
 @pytest.mark.parametrize("backend", ["pyside6", "rust"])
-def test_restart_action_reuses_notice_card_and_clears_after_attach(backend: str) -> None:
+def test_restart_action_reuses_notice_card_and_clears_after_attach(backend: str, monkeypatch) -> None:
+    monkeypatch.setattr("codex_usage_hud.config.default_work_overlay_backend", lambda: "rust")
     overlay = DesktopWorkOverlay(item_limit=2, backend=backend)
     existing_items = [{"id": "cli-session", "status": "running"}]
     helper = SimpleNamespace(poll=MagicMock(return_value=None))
